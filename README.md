@@ -34,13 +34,14 @@ emotion-index/
 
 ## 2. 快速启动与验证
 
-需要 Git 和 Python 3.12 或更高版本（本机标准解释器为 `D:\Tools\Python312\python.exe`）。
+需要 Git 和 Python 3.12 或更高版本（可直接使用本机 Python 3.12+ 或通过 `uv` 托管环境）。
 
 ### Windows PowerShell
 
 ```powershell
-cd D:\ChatGPT\projects\emotion-index
-D:\Tools\Python312\python.exe -m venv .venv
+cd <path-to>\emotion-index
+# 标准 venv（或使用 uv: uv venv .venv --python 3.12 && uv pip install --python .\.venv\Scripts\python.exe -e .）
+python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --no-cache-dir -e .
 $env:PYTHONDONTWRITEBYTECODE = '1'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v

@@ -26,3 +26,14 @@
 3. **三轨情绪指标与背离警示**：并列展示 ① 社交文本极性（0–100）、② 近 20 日声量 Z-Score、③ 客观盘面情绪锚，显式标出社交过热/恐慌与盘面背离警示。
 4. **DeepSeek 谷值 5 折门禁与防烧钱机制**：采用采集与打分时间解耦（A 股 16:00 冻结采集 → 18:05 谷值打分；美股美东 17:30 采集并天然落在谷值窗口直接打分），强制代码级高峰拦截、每批 20–30 条 JSON 打包、每市场 Top 100 配额、内容哈希缓存与故障降级 `DEGRADED_LEXICON`。
 5. **无域名交付与 Google Drive 归档**：VPS 定时输出自包含 HTML 日报 + 邮件推送 + Bark 极端/异常提醒 + 对外只读 `emotion_summary.json` 契约；历史快照、JSONL 账本与缓存增量同步至 Google Drive `EmotionIndex/`，Git 严守零数据入库。
+
+## 2026-11-29 · V2.1 数据扩容、盘中多批次不可变采集与物理隔离回溯决策
+
+### 背景
+`2026-11-29` 实盘验收中发现，单日单次冻结采集、单页无翻页、弱势板块无关键词预路由与 Top-100 截断导致可用样本不足（防御红利板块 US 0 条 / CN 1 条，财联社仅 20 条，ApeWisdom 占 20% 权重却永远跳过），且超额帖子与历史冷启动阶段缺乏面向研究的分析出口。
+
+### 决策（详见 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md)）
+1. **盘中多批次不可变冻结采集（PR-5）**：引入 `--append` 与 `--scope social|anchors|all`，按 `<platform>/<YYYY-MM-DD>/<HHMMSSZ>_<hex8>.json` 追加不可变批次（向后兼容 V1 单文件），跨 UTC 日扫描加载并按最早 `available_at` 去重，既大幅提升盘中覆盖率又进一步收紧点时真实性。
+2. **免费公开源声明式配置、翻页扩容与权重修正（PR-6）**：引入无凭证 `configs/feeds.json` 与有界分页器，扩充 StockTwits 20 标的/原生多空标签、Bluesky 100×3 翻页、US 标准财经 RSS、Finnhub 免费新闻与 CN 公开 7x24 快讯（零 AKShare、零反爬破解）；将 ApeWisdom 移出文本极性权重改为独立 Reddit 热度审计信号，调整 US 自动权重为 `stocktwits 0.25 / us_news 0.25 / bluesky 0.20 / chinese_news 0.15 / xueqiu 0.15`，CN 为 `cls 0.30 / chinese_news 0.35 / xueqiu 0.25 / jisilu 0.10`。
+3. **板块关键词预路由与默认 300 条双分层精选（PR-7）**：新增 `configs/sector_keywords.json` 纯内存预路由，DeepSeek 默认日配额由 100 提至 300（支持 `EMOTION_INDEX_DAILY_LIMIT` 覆盖），执行“同文指纹去重 + 4 板块保底 + 平台权重填满”双分层抽样；超额帖子留在声量与研究仓，不混入词典分污染轨①。
+4. **只读研究宽表导出与物理隔离的历史回溯（PR-8）**：新增 `export` 输出全量 `POINT_IN_TIME_VERIFIED` 研究 SQLite/JSONL 宽表；新增 `backfill` 物理隔离在 `.runtime/data/research_backfill/` 并通过 SQLite `CHECK` 约束强制标记 `POST_HOC_UNVERIFIED`，严禁写入实盘 `raw/` 与 `ledger/`。

@@ -4,10 +4,10 @@
 
 ## 1. 开工与恢复流程
 
-- **唯一项目根目录**：`D:\ChatGPT\projects\emotion-index`，默认主分支为 `main`，虚拟环境固定内聚于项目根下 `.venv`（基于 `D:\Tools\Python312\python.exe`）。
+- **唯一项目根目录**：以当前克隆的单一仓库根目录（`emotion-index/`）为准，默认主分支为 `main`，虚拟环境固定内聚于项目根下 `.venv`（使用本机 Python 3.12+ 创建，支持标准 `python -m venv` 或 `uv venv`）。
 - **单一工作树铁律（Single Checkout Rule）**：
   - 日常开发、测试与研究必须在同一工作树内通过 `git switch -c <branch>` 切换分支。
-  - **严禁**在 `D:\ChatGPT` 或 `D:\ChatGPT\projects` 下新建并列项目副本、外置虚拟环境或持久化 Git Worktree（如 `emotion-index-prXX`）。若确需临时 Worktree，必须放在系统临时目录 `D:\Temp\worktrees\` 下，并在任务结束时立即执行 `git worktree remove --force` 与 `git worktree prune`。
+  - **严禁**在项目同级目录或本地工作空间内新建并列项目副本、外置虚拟环境或持久化 Git Worktree（如 `emotion-index-prXX`）。若确需临时 Worktree，必须放在系统临时目录（如 `%TEMP%\worktrees\` 或 `/tmp/worktrees/`）下，并在任务结束时立即执行 `git worktree remove --force` 与 `git worktree prune`。
 - **开工必读顺序**：
   1. [AGENTS.md](AGENTS.md)
   2. [HANDOFF.md](HANDOFF.md)
