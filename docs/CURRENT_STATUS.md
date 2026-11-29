@@ -27,7 +27,7 @@
 
 ## V2 PR-3：DeepSeek 谷值门禁打分、缓存与双语降级（已合入 `main`）
 
-- **谷值门禁与批量客户端**：新增 `src/emotion_index/integrations/deepseek_client.py`，强制北京时间工作日高峰拦截（支持 `--allow-peak` 与 `EMOTION_INDEX_DEEPSEEK_HOLIDAYS`），固定 `deepseek-chat` JSON 模式、20–30 条打包、严格 Schema 校验与最多 2 次重试。
+- **谷值门禁与批量客户端**：新增 `src/emotion_index/integrations/deepseek_client.py`，强制北京时间工作日高峰拦截（支持 `--allow-peak` 与 `EMOTION_INDEX_DEEPSEEK_HOLIDAYS`），使用 `deepseek-flash` 非思考 JSON 模式、20–30 条打包、严格 Schema 校验与最多 2 次重试。
 - **缓存、配额与降级**：新增 `integrations/score_cache.py`（SQLite 内容哈希持久化缓存 + 并发每日每市场 Top-100 配额预占）与纯内存 `sentiment/bilingual_lexicon.py`（`DEGRADED_LEXICON` 透明降级）。
 - **冻结快照解析与 `score` 子命令**：新增 `integrations/frozen_posts.py` 与 `app/scoring.py`，按平台有效权重分层精选 Top-N 帖子防止 RSS 源被高点赞源饿死，提供 `emotion-index score --market US|CN`。
 

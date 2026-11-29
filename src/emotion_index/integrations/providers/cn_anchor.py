@@ -23,7 +23,7 @@ def _validate(symbol: str, body: bytes) -> str | None:
 def feeds() -> tuple[Feed, ...]:
     base = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?"
     return tuple(
-        Feed("cn_anchor", f"tencent:{symbol}", base + urlencode({"param": f"{symbol},day,,,40"}),
+        Feed("cn_anchor", f"tencent:{symbol}", base + urlencode({"param": f"{symbol},day,,,40,qfq"}),
              partial(_validate, symbol))
         for symbol in SYMBOLS
     )

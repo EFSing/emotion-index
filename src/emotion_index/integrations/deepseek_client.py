@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 
 from emotion_index.domain.market import EmotionState, MarketPost, PostSentiment, Sector
 
-MODEL_NAME = "deepseek-chat"
+MODEL_NAME = "deepseek-flash"
 PROMPT_VERSION = "post_sentiment_v1"
 BEIJING = timezone(timedelta(hours=8))
 URL = "https://api.deepseek.com/chat/completions"
@@ -127,6 +127,7 @@ class DeepSeekClient:
         ]
         payload = {
             "model": MODEL_NAME,
+            "thinking": {"type": "disabled"},
             "response_format": {"type": "json_object"},
             "temperature": 0,
             "max_tokens": 8192,

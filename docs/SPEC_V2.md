@@ -71,7 +71,7 @@ flowchart TD
 
 ### 2. DeepSeek 调用 5 条硬防线（防烧钱、防幻觉、防漂移）
 1. **代码级谷值门禁（Peak Guard）**：`integrations/deepseek_client.py` 默认检测当前北京时间，若落在工作日高峰窗口（`09:00–12:00` 或 `14:00–18:00`）则**直接拒绝发请求并报错**，除非命令行显式传入 `--allow-peak`。
-2. **模型固定与批量打包**：仅使用 `deepseek-chat` + `response_format={"type": "json_object"}`，每批打包 **20～30 条帖子**，一次请求返回结构化数组。
+2. **模型固定与批量打包**：使用 `deepseek-flash` 非思考模式与 `response_format={"type": "json_object"}`，每批打包 **20～30 条帖子**，一次请求返回结构化数组。原定 `deepseek-chat` 已由服务商退役。[DeepSeek 模型与定价](https://api-docs.deepseek.com/quick_start/pricing/)
 3. **每日条数硬配额（Quota Cap）**：进入 LLM 前按互动权重/代表性精选排序，每个市场每日送审上限默认为 **Top 100 条**（配置可调），单日总 Token 消耗控制在极低水平（谷值价约几分钱人民币/天）。
 4. **内容哈希持久化缓存**：在 `.runtime/cache/llm_scores.sqlite`（或 JSONL）按 `(sha256(platform + normalized_text), prompt_version, model_name)` 缓存打分结果。重跑报告、补跑历史、修改 HTML 模板时 **100% 命中缓存、零额外 API 费用**。
 5. **故障透明降级**：若 DeepSeek API 余额不足/超时/返回非法 JSON（重试 2 次后仍失败），自动回退到纯内存 `bilingual_lexicon_v1` 词典打分，并在报告顶部与 JSON 审计字段中显著标注 `scoring_mode = "DEGRADED_LEXICON"`（同时触发 Bark 告警通知检查额度）。

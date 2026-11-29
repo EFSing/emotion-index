@@ -56,9 +56,9 @@ def public_api_stub(request, timeout):
             raise AssertionError("Finnhub credential was not sent")
         return response(b'{"sentiment":{"bullishPercent":0.55}}')
     if url.netloc == "web.ifzq.gtimg.cn":
-        symbol, period, _, _, count_ = parse_qs(url.query)["param"][0].split(",")
-        if period != "day" or int(count_) <= 20:
-            raise AssertionError("Tencent histories must include the prior trading sessions")
+        symbol, period, _, _, count_, adjustment = parse_qs(url.query)["param"][0].split(",")
+        if period != "day" or int(count_) <= 20 or adjustment != "qfq":
+            raise AssertionError("Tencent histories require the adjustment mode and prior trading sessions")
         key = "qfqday" if symbol in {"sh510880", "sh563300"} else "day"
         body = {"code": 0, "data": {symbol: {key: [["2026-11-27", "1", "2", "2", "1", "100"]]}}}
         return response(json.dumps(body).encode())

@@ -164,6 +164,7 @@ class ScoringTests(unittest.TestCase):
             self.assertEqual(request.full_url, "https://api.deepseek.com/chat/completions")
             self.assertEqual(request.get_header("Authorization"), "Bearer synthetic-deepseek-key")
             self.assertEqual(payload(request)["model"], MODEL_NAME)
+            self.assertEqual(payload(request)["thinking"], {"type": "disabled"})
             self.assertEqual(payload(request)["response_format"], {"type": "json_object"})
             batches.append(input_posts(request))
         self.assertEqual([len(batch) for batch in batches], [25] * 4)
