@@ -43,7 +43,8 @@ systemctl list-timers 'emotion-index-*'
 
 - 本地 HTML 为 `.runtime/artifacts/daily/EMOTION_<market>_<YYYY-MM-DD>_close.html`。下游以同目录 `emotion_summary_<market>_<YYYY-MM-DD>.json` 的出现作为发布完成标记。HTML 和账本先落盘，JSON 最后原子发布。中断后用同样的命令可恢复至同一份冻结结果。重试通知可能重复投递。
 - JSON `schema_version=2`。大盘三轨和 `composite_score` 位于顶层，`sectors` 以四个板块枚举为键。缺失数值为 `null`。声量使用截止时可见的可用帖子数，历史读取排除本日和晚于截止的记录。无可用文本来源的日报保留趋势记录，但该日不进入声量基线。HTML 内的 `emotion-index-audit` JSON 与同日摘要相同。
-- Bluesky 每轮读取 Barchart、Bob Elliott、CNBC、WSJ 和 Yahoo Finance 的公开作者动态，筛选与美股相关的原创帖，再用 `configs/sectors.json` 的标的归属分配板块。
+- Bluesky 每轮通过 AppView 读取 Stock Market、Trading 和 BlueStocks 三条面向多作者的公开讨论流。筛选与美股相关的原创帖，按帖子去重，并用 `configs/sectors.json` 的标的归属分配板块。该样本受各讨论流的选帖规则影响。
+- 雪球采集应配置获授权的市场讨论源。没有此类来源时，保留缺源状态并按可用来源重算权重。
 - 盘面锚按可用分量等权。宽基与风格方向以 50 为中性，每 1 个百分点对应 10 分，单项约束在 0–100。A 股有足够量能历史时，将涨跌幅乘以当日量与之前 20 个交易日均量之比，倍率限定为 0.5–1.5。美股 VIX 以 20 为中性，每高 1 点扣 2 分，五日每上涨 1% 再扣 1 分。若 Yahoo 没有截止时可见的当日 VIX，使用同期冻结的 Cboe 当日收盘值。风格锚综合自身涨跌与相对宽基表现，防御风格跑赢在大盘部分表示偏避险。未到截止时刻可见、陈旧或不可用的报价不会进入计算。
 - SMTP 发送中文摘要和完整 HTML 附件。Bark 在极度狂热、极度恐慌、词典降级或雪球认证失败时触发。
 - rclone 增量归档到 `<remote>:EmotionIndex/` 下的 `raw/`、`ledger/`、`artifacts/daily/`、`cache/`。成功后才清理本地约定路径中超过 60 个 UTC 日的原始快照与收据，远端保留历史。计划服务共用 `flock` 锁，手工修改或备份运行数据时也使用该锁。恢复时分别把目录复制回 `.runtime/data/raw/`、`.runtime/data/ledger/`、`.runtime/artifacts/daily/`、`.runtime/cache/`。

@@ -108,9 +108,9 @@ def _parse(
         for post in posts:
             post.text.encode("utf-8")
         return posts, 0
-    if platform == "bluesky" and response.source.startswith("author:"):
+    if platform == "bluesky" and response.source.startswith(("author:", "feed:")):
         rows = json.loads(response.body)["feed"]
-        parse = partial(_bluesky_author_post, tracked_symbols=tracked_symbols)
+        parse = partial(_bluesky_feed_post, tracked_symbols=tracked_symbols)
     elif platform == "bluesky":
         rows = json.loads(response.body)["posts"]
         parse = _bluesky_post
@@ -161,11 +161,14 @@ def _bluesky_post(
     )
 
 
-def _bluesky_author_post(
+def _bluesky_feed_post(
     entry: dict, platform: str, response: Response, *, tracked_symbols: frozenset[str],
 ) -> SocialPost | None:
     post = entry["post"]
-    if entry.get("reason") is not None or post["author"]["handle"].lower() != response.source.removeprefix("author:"):
+    if entry.get("reason") is not None:
+        return None
+    kind, _, handle = response.source.partition(":")
+    if kind == "author" and post["author"]["handle"].lower() != handle:
         return None
     text = post["record"]["text"]
     symbols = tuple(symbol for symbol in TICKER_WORD.findall(text) if symbol in tracked_symbols)

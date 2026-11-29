@@ -17,7 +17,7 @@ from emotion_index.app.cli import main
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import ObservationWindow, parse_utc_timestamp
 from emotion_index.integrations.capture import capture_market, load_available_responses
-from emotion_index.integrations.providers.bluesky import AUTHORS
+from emotion_index.integrations.providers.bluesky import PUBLIC_FEEDS
 from emotion_index.integrations.providers.us_anchor import CBOE_VIX_URL
 from emotion_index.integrations.providers.xhs_inbox import parse_posts
 from emotion_index.integrations.storage import atomic_publish_bytes
@@ -41,10 +41,10 @@ def public_api_stub(request, timeout):
     url = urlsplit(request.full_url)
     if url.netloc == "apewisdom.io" and url.path == "/api/v1.0/filter/all-stocks":
         return response(APES)
-    if url.netloc == "public.api.bsky.app" and url.path.endswith("getAuthorFeed"):
+    if url.netloc == "public.api.bsky.app" and url.path.endswith("getFeed"):
         params = parse_qs(url.query)
-        if params["actor"][0] not in AUTHORS or params["filter"] != ["posts_no_replies"]:
-            raise AssertionError("Bluesky capture must read the configured authors' original timelines")
+        if params["feed"][0] not in dict(PUBLIC_FEEDS).values() or params["limit"] != ["65"]:
+            raise AssertionError("Bluesky capture must use the bounded public market feeds")
         return response(b'{"feed":[]}')
     if url.netloc == "api.stocktwits.com" and url.path.startswith("/api/2/streams/symbol/"):
         return response(STOCKTWITS)
@@ -118,7 +118,7 @@ class CaptureTests(unittest.TestCase):
         })
         self.assertTrue(all(item["status"] == "CAPTURED" for name, item in platforms.items() if name != "xhs"))
         self.assertEqual([item["source"] for item in platforms["bluesky"]["responses"]],
-                         [f"author:{author}" for author in AUTHORS])
+                         [f"feed:{name}" for name, _ in PUBLIC_FEEDS])
         self.assertEqual(len(platforms["stocktwits"]["responses"]), 6)
         self.assertEqual(len(platforms["us_anchor"]["responses"]), 9)
 

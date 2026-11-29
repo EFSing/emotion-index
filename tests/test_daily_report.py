@@ -119,10 +119,10 @@ class DailyReportTests(unittest.TestCase):
     def public_api(self, request, timeout):
         url = urlsplit(request.full_url)
         if url.hostname == "public.api.bsky.app":
-            actor = parse_qs(url.query)["actor"][0]
             posts = [
                 {
-                    "uri": f"at://did:fixture/post/{number}", "author": {"did": "did:fixture", "handle": actor},
+                    "uri": f"at://did:fixture{number % 2}/post/{number}",
+                    "author": {"did": f"did:fixture{number % 2}", "handle": f"author{number % 2}.example"},
                     "record": {"createdAt": (US_CAPTURE - timedelta(minutes=30)).isoformat(),
                                "text": f"FOMO bullish on $QQQ {number}"},
                     "likeCount": number,

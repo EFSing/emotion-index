@@ -305,6 +305,18 @@ class ScoringTests(unittest.TestCase):
                     client.score_batch(POST)
                 self.assertEqual(self.network.call_count, 3)
 
+    def test_prior_bluesky_author_feed_retains_ticker_routing(self):
+        author = {"did": "did:example", "handle": "markets.example"}
+        original = {**self.bluesky(1, "SMH rally continues"), "author": author}
+        other = {**self.bluesky(2), "author": {**author, "handle": "outside.example"}}
+        self.freeze("bluesky", ("author:markets.example", CAPTURED, {
+            "feed": [{"post": original}, {"post": other}],
+        }))
+        result = self.score()
+        row, = result["scores"]
+        self.assertEqual(row["post_id"], original["uri"])
+        self.assertEqual(row["routed_sector"], "TECH_GROWTH")
+
     def test_verified_snapshots_preserve_pit_and_deduplicate_first_observation(self):
         early = CAPTURED - timedelta(minutes=1)
         late = CAPTURED + timedelta(minutes=1)
