@@ -6,6 +6,7 @@ import json
 import re
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
+from functools import partial
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
@@ -20,6 +21,11 @@ from emotion_index.integrations.providers.xhs_inbox import parse_posts as parse_
 ATOM = "http://www.w3.org/2005/Atom"
 RSS1 = "http://purl.org/rss/1.0/"
 CASHTAG = re.compile(r"\$([A-Za-z]{1,10}|\d{6}(?:\.[A-Za-z]+)?)\b")
+TICKER_WORD = re.compile(r"\b[A-Z]{2,10}\b")
+US_MARKET_TERMS = re.compile(
+    r"\b(?:stocks?|equities|nasdaq|dow jones|wall street|etfs?|treasur(?:y|ies)|"
+    r"federal reserve|vix)\b|\bs&p\s*500\b", re.IGNORECASE,
+)
 POST_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)
 
 
@@ -52,11 +58,12 @@ def latest_capture_date(raw_market: Path) -> date:
 
 
 def load_market_posts(
-    raw_market: Path, market: Market, day: date, platforms: frozenset[str],
+    raw_market: Path, market: Market, day: date, platforms: frozenset[str], sectors: MarketSectors,
 ) -> tuple[tuple[SocialPost, ...], datetime | None, dict[str, dict[str, int | str]]]:
     posts = []
     latest = None
     diagnostics = {}
+    tracked_symbols = frozenset(symbol for symbol, _ in sectors.by_symbol)
     for platform in sorted(platforms):
         counts = {"parsed_posts": 0, "invalid_rows": 0, "invalid_responses": 0}
         diagnostics[platform] = counts
@@ -80,7 +87,7 @@ def load_market_posts(
             if platform == "apewisdom":
                 continue
             try:
-                parsed, rejected = _parse(platform, market, response)
+                parsed, rejected = _parse(platform, market, response, tracked_symbols)
             except (ElementTree.ParseError, LookupError, *POST_ERRORS):
                 counts["invalid_responses"] += 1
                 continue
@@ -93,13 +100,18 @@ def load_market_posts(
     return tuple(posts), latest, diagnostics
 
 
-def _parse(platform: str, market: Market, response: Response) -> tuple[tuple[SocialPost, ...], int]:
+def _parse(
+    platform: str, market: Market, response: Response, tracked_symbols: frozenset[str],
+) -> tuple[tuple[SocialPost, ...], int]:
     if platform == "xhs":
         posts = tuple(item.post for item in parse_xhs(json.loads(response.body), market, response.fetched_at))
         for post in posts:
             post.text.encode("utf-8")
         return posts, 0
-    if platform == "bluesky":
+    if platform == "bluesky" and response.source.startswith("author:"):
+        rows = json.loads(response.body)["feed"]
+        parse = partial(_bluesky_author_post, tracked_symbols=tracked_symbols)
+    elif platform == "bluesky":
         rows = json.loads(response.body)["posts"]
         parse = _bluesky_post
     elif platform == "stocktwits":
@@ -118,7 +130,8 @@ def _parse(platform: str, market: Market, response: Response) -> tuple[tuple[Soc
         except POST_ERRORS:
             rejected += 1
         else:
-            posts.append(post)
+            if post is not None:
+                posts.append(post)
     return tuple(posts), rejected
 
 
@@ -136,14 +149,30 @@ def _post(
     return SocialPost(platform, post_id, author, published, response.fetched_at, tickers, text, likes, replies, reposts)
 
 
-def _bluesky_post(row: dict, platform: str, response: Response) -> SocialPost:
+def _bluesky_post(
+    row: dict, platform: str, response: Response, symbols: tuple[str, ...] = (),
+) -> SocialPost:
     record = row["record"]
     return _post(
         platform, response, row["uri"], row.get("author", {}).get("did", ""),
-        parse_utc_timestamp(record["createdAt"], "createdAt"), record["text"],
+        parse_utc_timestamp(record["createdAt"], "createdAt"), record["text"], symbols,
         likes=row.get("likeCount", 0), replies=row.get("replyCount", 0),
         reposts=row.get("repostCount", 0),
     )
+
+
+def _bluesky_author_post(
+    entry: dict, platform: str, response: Response, *, tracked_symbols: frozenset[str],
+) -> SocialPost | None:
+    post = entry["post"]
+    if entry.get("reason") is not None or post["author"]["handle"].lower() != response.source.removeprefix("author:"):
+        return None
+    text = post["record"]["text"]
+    symbols = tuple(symbol for symbol in TICKER_WORD.findall(text) if symbol in tracked_symbols)
+    cashtags = {tag.upper() for tag in CASHTAG.findall(text)}
+    if not (symbols or cashtags.intersection(tracked_symbols) or US_MARKET_TERMS.search(text)):
+        return None
+    return _bluesky_post(post, platform, response, symbols)
 
 
 def _stocktwits_post(row: dict, platform: str, response: Response) -> SocialPost:

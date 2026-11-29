@@ -1,18 +1,27 @@
-"""US anchor inputs from CNN, Yahoo Finance and optional Finnhub."""
+"""US anchor inputs from Yahoo Finance, Cboe and optional providers."""
 
 import json
+from collections import deque
+from csv import DictReader, Error as CsvError
+from datetime import datetime
+from io import StringIO
 from typing import Mapping
 from urllib.parse import quote, urlencode
 
+from emotion_index.domain.anchor import DailyBar
+from emotion_index.domain.models import parse_utc_timestamp
 from emotion_index.integrations.providers.http import Feed
 
 SYMBOLS = ("^VIX", "SPY", "QQQ", "XLF", "IWM", "XLU")
+CBOE_VIX_URL = "https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
 
 
 def _cnn(body: bytes) -> str | None:
-    score = json.loads(body)["fear_and_greed"]["score"]
+    anchor = json.loads(body)["fear_and_greed"]
+    score = anchor["score"]
     if type(score) not in {int, float} or not 0 <= score <= 100:
         return "INVALID_ANCHOR"
+    parse_utc_timestamp(anchor["timestamp"], "CNN timestamp")
     return None
 
 
@@ -32,6 +41,20 @@ def _finnhub(body: bytes) -> str | None:
     return None
 
 
+def cboe_vix_bars(body: bytes) -> tuple[DailyBar, ...]:
+    rows = DictReader(StringIO(body.decode("utf-8-sig")))
+    try:
+        recent = deque(rows, maxlen=90)
+    except CsvError as error:
+        raise ValueError("invalid Cboe VIX CSV") from error
+    return tuple(DailyBar(datetime.strptime(row["DATE"], "%m/%d/%Y").date(), float(row["CLOSE"]), None)
+                 for row in recent)
+
+
+def _cboe(body: bytes) -> str | None:
+    return None if cboe_vix_bars(body) else "ANCHOR_DATA_UNAVAILABLE"
+
+
 def feeds(env: Mapping[str, str]) -> tuple[Feed, ...]:
     base = "https://query1.finance.yahoo.com/v8/finance/chart/"
     yahoo = tuple(
@@ -41,8 +64,9 @@ def feeds(env: Mapping[str, str]) -> tuple[Feed, ...]:
     token = env.get("EMOTION_INDEX_FINNHUB_TOKEN", "").strip()
     finnhub_url = "https://finnhub.io/api/v1/news-sentiment?" + urlencode({"symbol": "SPY"})
     return (
-        Feed("us_anchor", "cnn_fear_and_greed", "https://production.dataviz.cnn.io/index/fearandgreed/graphdata", _cnn),
+        Feed("us_anchor", "cnn_fear_and_greed", env.get("EMOTION_INDEX_CNN_FEAR_GREED_URL", "").strip(), _cnn),
         *yahoo,
+        Feed("us_anchor", "cboe:^VIX", CBOE_VIX_URL, _cboe),
         Feed("us_anchor", "finnhub:SPY", finnhub_url if token else "", _finnhub,
              (("X-Finnhub-Token", token),) if token else ()),
     )

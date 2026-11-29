@@ -1,22 +1,23 @@
-"""Bluesky public search for the broad market and four US styles."""
+"""Public Bluesky feeds from accounts that cover US markets."""
 
 from urllib.parse import urlencode
 
 from emotion_index.integrations.providers.http import Feed, json_list
 
-QUERIES = (
-    ("broad_market", "$SPY OR $QQQ"),
-    ("tech_growth", "$XLK OR $SMH"),
-    ("cyclical_finance", "$XLF OR $XLI"),
-    ("defensive_dividend", "$XLU OR $SCHD"),
-    ("high_beta_theme", "$IWM OR $ARKK"),
+AUTHORS = (
+    "barchart.com",
+    "bobeunlimited.bsky.social",
+    "cnbc.com",
+    "wsj.com",
+    "yahoofinance.com",
 )
 
 
 def feeds() -> tuple[Feed, ...]:
-    base = "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?"
-    validate = json_list("posts")
+    base = "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?"
+    validate = json_list("feed")
     return tuple(
-        Feed("bluesky", name, base + urlencode({"q": query, "sort": "latest", "limit": 50}), validate)
-        for name, query in QUERIES
+        Feed("bluesky", f"author:{author}",
+             base + urlencode({"actor": author, "filter": "posts_no_replies", "limit": 50}), validate)
+        for author in AUTHORS
     )

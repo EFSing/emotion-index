@@ -12,6 +12,7 @@ from emotion_index.domain.models import parse_utc_timestamp
 from emotion_index.integrations.capture import load_frozen_responses
 from emotion_index.integrations.providers.cn_anchor import SYMBOLS as CN_SYMBOLS
 from emotion_index.integrations.providers.us_anchor import SYMBOLS as US_SYMBOLS
+from emotion_index.integrations.providers.us_anchor import cboe_vix_bars
 
 INVALID_DATA = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, RecursionError)
 
@@ -59,6 +60,7 @@ def load_market_anchors(
 
     series = {}
     cnn = None
+    cboe_vix = None
     latest = None
     for response in sorted(responses, key=lambda item: item.fetched_at):
         if response.reason is not None:
@@ -79,11 +81,20 @@ def load_market_anchors(
                 cnn = MarketAnchor(market, day, response.fetched_at, _number(data["score"]))
             elif market is Market.US and provider == "yahoo" and symbol in US_SYMBOLS:
                 series[symbol] = MarketSeries(symbol, response.fetched_at, _yahoo(json.loads(response.body)))
+            elif market is Market.US and provider == "cboe" and symbol == "^VIX":
+                cboe_vix = MarketSeries(symbol, response.fetched_at, cboe_vix_bars(response.body))
             elif market is Market.CN and provider == "tencent" and symbol in CN_SYMBOLS:
                 series[symbol] = MarketSeries(symbol, response.fetched_at, _tencent(json.loads(response.body), symbol))
         except (OSError, *INVALID_DATA):
             diagnostics["invalid_responses"] += 1
 
+    if market is Market.US:
+        yahoo_vix = series.get("^VIX")
+        if yahoo_vix is not None and any(bar.trading_date == day for bar in yahoo_vix.bars):
+            diagnostics["vix_source"] = "yahoo"
+        elif cboe_vix is not None and any(bar.trading_date == day for bar in cboe_vix.bars):
+            series["^VIX"] = cboe_vix
+            diagnostics["vix_source"] = "cboe"
     diagnostics["eligible_observations"] = (
         (["cnn_fear_and_greed"] if cnn is not None else [])
         + sorted(symbol for symbol, item in series.items() if any(bar.trading_date == day for bar in item.bars))

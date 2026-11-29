@@ -119,22 +119,33 @@ class DailyReportTests(unittest.TestCase):
     def public_api(self, request, timeout):
         url = urlsplit(request.full_url)
         if url.hostname == "public.api.bsky.app":
+            actor = parse_qs(url.query)["actor"][0]
             posts = [
                 {
-                    "uri": f"at://did:fixture/post/{number}", "author": {"did": "did:fixture"},
+                    "uri": f"at://did:fixture/post/{number}", "author": {"did": "did:fixture", "handle": actor},
                     "record": {"createdAt": (US_CAPTURE - timedelta(minutes=30)).isoformat(),
                                "text": f"FOMO bullish on $QQQ {number}"},
                     "likeCount": number,
                 }
                 for number in range(10)
             ]
-            return json_response({"posts": posts})
+            unrelated = {**posts[0], "uri": "at://did:fixture/post/90",
+                         "record": {**posts[0]["record"], "text": "The weather is nice"}}
+            repost = {**posts[0], "uri": "at://did:fixture/post/91"}
+            return json_response({"feed": ([{"post": post} for post in posts] + [{"post": unrelated},
+                                   {"post": repost, "reason": {"$type": "app.bsky.feed.defs#reasonRepost"}}])})
         if url.hostname == "api.stocktwits.com":
             return json_response({"messages": []})
         if url.hostname == "apewisdom.io":
             return json_response({"results": []})
-        if url.hostname == "production.dataviz.cnn.io":
+        if url.hostname == "cnn-fixture.invalid":
             return json_response({"fear_and_greed": {"score": 30, "timestamp": US_CAPTURE.isoformat()}})
+        if url.hostname == "cdn-api.cboe.com":
+            rows = "\n".join(f"{day:%m/%d/%Y},20,30,18,{28 if day == DAY else 20}"
+                             for day in (*prior_sessions(5), DAY))
+            stream = io.BytesIO(("DATE,OPEN,HIGH,LOW,CLOSE\n" + rows + "\n").encode())
+            stream.code = 200
+            return stream
         if url.hostname == "query1.finance.yahoo.com":
             symbol = unquote(url.path.rsplit("/", 1)[1])
             days = (*prior_sessions(5), DAY)
@@ -167,7 +178,8 @@ class DailyReportTests(unittest.TestCase):
     def capture(self, market, at):
         ticks = count()
         env = {"EMOTION_INDEX_RSS_CN_CLS_URL": "https://feeds.invalid/cls",
-               "EMOTION_INDEX_RSS_CN_XUEQIU_URL": "https://feeds.invalid/xueqiu"}
+               "EMOTION_INDEX_RSS_CN_XUEQIU_URL": "https://feeds.invalid/xueqiu",
+               "EMOTION_INDEX_CNN_FEAR_GREED_URL": "https://cnn-fixture.invalid/fear-and-greed"}
         receipt = capture_market(market, self.runtime, env=env, clock=lambda: at + timedelta(seconds=next(ticks)))
         return json.loads(receipt.read_bytes())
 
@@ -196,6 +208,23 @@ class DailyReportTests(unittest.TestCase):
         self.assertNotRegex(html, r'''(?i)(src|href)\s*=|@import|url\(''')
         self.assertIn("XHS_NOT_PROVIDED", html.split("</header>", 1)[0])
         return html, summary
+
+    def test_cboe_vix_is_used_when_yahoo_has_no_bar_for_the_session(self):
+        def stale_yahoo_vix(request, timeout):
+            url = urlsplit(request.full_url)
+            if url.hostname == "query1.finance.yahoo.com" and unquote(url.path).endswith("/^VIX"):
+                return json_response({"chart": {"error": None, "result": [{
+                    "timestamp": [datetime.combine(prior_sessions(1)[0], time(14, 30), timezone.utc).timestamp()],
+                    "indicators": {"quote": [{"close": [20]}]},
+                }]}})
+            return self.public_api(request, timeout)
+
+        self.provider.side_effect = stale_yahoo_vix
+        self.capture(Market.US, US_CAPTURE)
+        _, summary_path = self.cli_report(Market.US)
+        anchor = json.loads(summary_path.read_bytes())["audit"]["anchor"]
+        self.assertEqual(anchor["vix_source"], "cboe")
+        self.assertIn("^VIX", anchor["eligible_observations"])
 
     def test_us_and_cn_cli_reports_use_real_pipeline_with_mocked_external_services(self):
         us_receipt = self.capture(Market.US, US_CAPTURE)

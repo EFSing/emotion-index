@@ -181,7 +181,7 @@ def collect_market_scores(
     now = utc_now()
     if day > now.date():
         raise ValueError("--capture-date 晚于当前 UTC 日期。")
-    posts, latest, sources = load_market_posts(raw_market, market, day, weights.platforms)
+    posts, latest, sources = load_market_posts(raw_market, market, day, weights.platforms, sectors)
     if cutoff_at is None:
         observed = [stamp for stamp in (latest, latest_observation) if stamp is not None]
         cutoff_at = min(now, max(observed, default=datetime.combine(day, time.max, timezone.utc)))

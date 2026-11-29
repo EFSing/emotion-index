@@ -17,6 +17,8 @@ from emotion_index.app.cli import main
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import ObservationWindow, parse_utc_timestamp
 from emotion_index.integrations.capture import capture_market, load_available_responses
+from emotion_index.integrations.providers.bluesky import AUTHORS
+from emotion_index.integrations.providers.us_anchor import CBOE_VIX_URL
 from emotion_index.integrations.providers.xhs_inbox import parse_posts
 from emotion_index.integrations.storage import atomic_publish_bytes
 from emotion_index.sources.filter import filter_point_in_time_posts
@@ -39,14 +41,17 @@ def public_api_stub(request, timeout):
     url = urlsplit(request.full_url)
     if url.netloc == "apewisdom.io" and url.path == "/api/v1.0/filter/all-stocks":
         return response(APES)
-    if url.netloc == "public.api.bsky.app" and url.path.endswith("searchPosts"):
-        if parse_qs(url.query)["sort"] != ["latest"]:
-            raise AssertionError("Bluesky capture must request latest posts")
-        return response(b'{"posts":[]}')
+    if url.netloc == "public.api.bsky.app" and url.path.endswith("getAuthorFeed"):
+        params = parse_qs(url.query)
+        if params["actor"][0] not in AUTHORS or params["filter"] != ["posts_no_replies"]:
+            raise AssertionError("Bluesky capture must read the configured authors' original timelines")
+        return response(b'{"feed":[]}')
     if url.netloc == "api.stocktwits.com" and url.path.startswith("/api/2/streams/symbol/"):
         return response(STOCKTWITS)
-    if url.netloc == "production.dataviz.cnn.io":
-        return response(b'{"fear_and_greed":{"score":52.0}}')
+    if url.netloc == "cnn-fixture.invalid":
+        return response(json.dumps({"fear_and_greed": {"score": 52.0, "timestamp": NOW.isoformat()}}).encode())
+    if request.full_url == CBOE_VIX_URL:
+        return response(b"DATE,OPEN,HIGH,LOW,CLOSE\n11/27/2026,16,18,15,17\n")
     if url.netloc == "query1.finance.yahoo.com":
         if parse_qs(url.query) != {"range": ["3mo"], "interval": ["1d"]}:
             raise AssertionError("Yahoo histories must include the prior trading sessions")
@@ -103,6 +108,7 @@ class CaptureTests(unittest.TestCase):
         env = {f"EMOTION_INDEX_RSS_US_{name.upper()}_URL": f"https://feeds.invalid/us/{name}"
                for name in ("xueqiu", "xueqiu_user", "cls", "wallstreetcn", "jin10")}
         env["EMOTION_INDEX_FINNHUB_TOKEN"] = "synthetic-finnhub-token"
+        env["EMOTION_INDEX_CNN_FEAR_GREED_URL"] = "https://cnn-fixture.invalid/fear-and-greed"
         ticks = count()
         clock = lambda: NOW.astimezone(timezone(timedelta(hours=8))) + timedelta(seconds=next(ticks))
         receipt = self.capture(env=env, clock=clock)
@@ -111,9 +117,10 @@ class CaptureTests(unittest.TestCase):
             "apewisdom", "bluesky", "stocktwits", "xueqiu", "chinese_news", "us_anchor", "xhs",
         })
         self.assertTrue(all(item["status"] == "CAPTURED" for name, item in platforms.items() if name != "xhs"))
-        self.assertEqual(len(platforms["bluesky"]["responses"]), 5)
+        self.assertEqual([item["source"] for item in platforms["bluesky"]["responses"]],
+                         [f"author:{author}" for author in AUTHORS])
         self.assertEqual(len(platforms["stocktwits"]["responses"]), 6)
-        self.assertEqual(len(platforms["us_anchor"]["responses"]), 8)
+        self.assertEqual(len(platforms["us_anchor"]["responses"]), 9)
 
         snapshot = self.snapshot(Market.US, "apewisdom")
         captured = (NOW + timedelta(seconds=1)).isoformat()
@@ -187,6 +194,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(us["stocktwits"]["responses"][1]["reason"], "INVALID_RESPONSE")
         self.assertEqual(len(load_available_responses(self.snapshot_path(Market.US, "stocktwits"), NOW)), 5)
         self.assertEqual(us["us_anchor"]["responses"][-1]["reason"], "SOURCE_NOT_CONFIGURED")
+        self.assertEqual(us["us_anchor"]["responses"][0]["reason"], "SOURCE_NOT_CONFIGURED")
         self.assertFalse(self.snapshot_path(Market.US, "bluesky").exists())
 
         # All-failed platforms are not frozen, so a retry after recovery succeeds.
