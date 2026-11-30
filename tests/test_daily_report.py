@@ -571,6 +571,28 @@ class DailyReportTests(unittest.TestCase):
         payload = html.split('type="application/json">', 1)[1].split("</script>", 1)[0]
         self.assertEqual(json.loads(payload), summary)
 
+    def test_daily_html_explains_sectors_sources_and_warmup_for_both_markets(self):
+        self.capture(Market.US, US_CAPTURE)
+        self.capture(Market.CN, CN_CAPTURE)
+        us_html, _ = self.verify_report(*self.cli_report(Market.US), Market.US)
+        cn_html, _ = self.verify_report(*self.cli_report(Market.CN), Market.CN)
+
+        for rendered in (us_html, cn_html):
+            self.assertIn("今日核心解读", rendered)
+            self.assertIn("四大风格板块温度与划分说明", rendered)
+            self.assertIn("数据来源与采集透明度", rendered)
+            self.assertIn("方法论与指标口径手册", rendered)
+            self.assertIn("声量基线冷启动预热中", rendered)
+            self.assertIn("北京时间", rendered)
+
+        self.assertIn("创业板指 (sz399006) + 科创50 (sh000688)", cn_html)
+        self.assertIn("红利 ETF (sh510880)", cn_html)
+        self.assertIn("中证2000 ETF (sh563300)", cn_html)
+        self.assertIn("纳指100 ETF (QQQ)", us_html)
+        self.assertIn("罗素2000 ETF (IWM)", us_html)
+        self.assertIn("Reddit 散户热度榜", us_html)
+        self.assertIn("$QQQ", us_html)
+
     def test_yahoo_duplicate_same_day_timestamps_keep_latest_bar_and_recovered_xueqiu_clears_alert(self):
         # Yahoo chart API often appends a second intraday/close timestamp for the latest session.
         original_api = self.public_api
