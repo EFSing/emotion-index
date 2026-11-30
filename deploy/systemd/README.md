@@ -2,15 +2,19 @@
 
 | 服务 | 调度 | 工作 |
 | --- | --- | --- |
-| `emotion-index-cn-capture` | 周一至周五 16:00，`Asia/Shanghai` | 采集并冻结 A 股原始响应 |
-| `emotion-index-cn-report` | 周一至周五 18:05，`Asia/Shanghai` | 读取当天冻结记录，在谷值窗口打分并交付 |
-| `emotion-index-us-daily` | 周一至周五 17:30，`America/New_York` | 先冻结美股数据，再打分并交付。时区自动跟随夏令时 |
+| `emotion-index-cn-intraday` | 周一至周五 09:30、11:35、13:30、15:05，`Asia/Shanghai` | 追加冻结 A 股社交与快讯批次 |
+| `emotion-index-cn-capture` | 周一至周五 16:00，`Asia/Shanghai` | 追加冻结 A 股社交与盘面锚批次 |
+| `emotion-index-cn-report` | 周一至周五 18:05，`Asia/Shanghai` | 合并默认 24 小时窗口中的冻结记录，在谷值窗口打分并交付 |
+| `emotion-index-us-intraday` | 周一至周五 09:30、12:30、15:30，`America/New_York` | 追加冻结美股社交与快讯批次 |
+| `emotion-index-us-daily` | 周一至周五 17:30，`America/New_York` | 追加冻结美股社交与盘面锚批次，再打分并交付。美股定时器随夏令时自动调整 |
 
 服务仅处理当前交易日。定时器跳过周末，交易所休市日用环境变量维护。机器错过计划时刻时，定时器跳过补触发。默认以该轮采集收据的完成时间为 `cutoff_at`，所以 16:00 开始采集的样本通常在 16:00 之后才可见。需要严格按 16:00 回放时，可为指定交易日传入 `--cutoff-at YYYY-MM-DDT16:00:00+08:00`，晚于截止时间的样本会被排除；一个交易日只冻结一份日报。
 
+手工运行 `emotion-index capture --market CN --append --scope social` 可追加盘中批次，`--scope anchors` 只采盘面锚。默认命令继续生成单日快照，日报兼容读取两种格式。批次按 UTC 日期归档到 `raw/<市场>/<平台>/<日期>/<HHMMSSZ>_<hex8>.json`。回放跨 UTC 零点读取，并保留同帖最早可见的内容和互动数据。
+
 ## 安装
 
-在 VPS 上将唯一 checkout 放在 `/opt/emotion-index`，用 Python 3.12 或更新版本建立项目内 `.venv` 并执行 `.venv/bin/pip install -e .`。创建专用系统用户及同名组 `emotion-index`，让该用户可以读取代码和虚拟环境，并拥有 `.runtime/` 的写入权限。安装 systemd、时区数据库、rclone 和 util-linux 的 flock。使用其他部署路径或用户时，修改三个服务模板中的对应值。
+在 VPS 上将唯一 checkout 放在 `/opt/emotion-index`，用 Python 3.12 或更新版本建立项目内 `.venv` 并执行 `.venv/bin/pip install -e .`。创建专用系统用户及同名组 `emotion-index`，让该用户可以读取代码和虚拟环境，并拥有 `.runtime/` 的写入权限。安装 systemd、时区数据库、rclone 和 util-linux 的 flock。使用其他部署路径或用户时，修改服务模板中的对应值。
 
 将环境文件放在未入库的 `/etc/emotion-index/emotion-index.env`，所有者设为 root，权限设为 `0600`。systemd 读取该文件并注入服务进程。变量按需填写。
 
@@ -33,7 +37,8 @@ sudo install -d -o emotion-index -g emotion-index -m 0700 /opt/emotion-index/.ru
 sudo install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
 sudo systemd-analyze verify /etc/systemd/system/emotion-index-*.service /etc/systemd/system/emotion-index-*.timer
 sudo systemctl daemon-reload
-sudo systemctl enable --now emotion-index-cn-capture.timer emotion-index-cn-report.timer emotion-index-us-daily.timer
+sudo systemctl enable --now emotion-index-cn-intraday.timer emotion-index-cn-capture.timer emotion-index-cn-report.timer \
+  emotion-index-us-intraday.timer emotion-index-us-daily.timer
 systemctl list-timers 'emotion-index-*'
 ```
 

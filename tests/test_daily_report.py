@@ -23,6 +23,7 @@ from emotion_index.domain.market import Market, MarketAnchor, Sector
 from emotion_index.domain.models import parse_utc_timestamp
 from emotion_index.integrations.capture import capture_market
 from emotion_index.integrations.deepseek_client import DeepSeekClient
+from emotion_index.integrations.frozen_anchors import load_market_anchors
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import BARK_FLAGS, notify_report
 from emotion_index.integrations.providers.http import XUEQIU_UNAUTHORIZED
@@ -175,12 +176,14 @@ class DailyReportTests(unittest.TestCase):
             return stream
         raise AssertionError(f"Unexpected fixture request: {url.hostname}{url.path}")
 
-    def capture(self, market, at):
+    def capture(self, market, at, **options):
         ticks = count()
         env = {"EMOTION_INDEX_RSS_CN_CLS_URL": "https://feeds.invalid/cls",
                "EMOTION_INDEX_RSS_CN_XUEQIU_URL": "https://feeds.invalid/xueqiu",
                "EMOTION_INDEX_CNN_FEAR_GREED_URL": "https://cnn-fixture.invalid/fear-and-greed"}
-        receipt = capture_market(market, self.runtime, env=env, clock=lambda: at + timedelta(seconds=next(ticks)))
+        receipt = capture_market(
+            market, self.runtime, env=env, clock=lambda: at + timedelta(seconds=next(ticks)), **options,
+        )
         return json.loads(receipt.read_bytes())
 
     def cli_report(self, market, *options):
@@ -226,8 +229,44 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(anchor["vix_source"], "cboe")
         self.assertIn("^VIX", anchor["eligible_observations"])
 
+    def test_anchor_batches_choose_latest_visible_and_anchor_scope_preserves_social_alert(self):
+        close = "102"
+
+        def changing_price(request, timeout):
+            url = urlsplit(request.full_url)
+            if url.hostname == "web.ifzq.gtimg.cn":
+                symbol = parse_qs(url.query)["param"][0].split(",")[0]
+                if symbol == "sh000001":
+                    rows = [[prior_sessions(1)[0].isoformat(), "100", "100"],
+                            [DAY.isoformat(), "100", close]]
+                    return json_response({"code": 0, "data": {symbol: {"day": rows}}})
+            return self.public_api(request, timeout)
+
+        self.provider.side_effect = changing_price
+        morning = CN_CAPTURE - timedelta(minutes=15)
+        self.capture(Market.CN, morning, append=True, scope="social")
+        self.capture(Market.CN, morning, append=True, scope="anchors")
+        close = "104"
+        receipt = self.capture(Market.CN, CN_CAPTURE, append=True, scope="anchors")
+        cutoff = parse_utc_timestamp(receipt["finished_at"], "finished_at")
+        close = "120"
+        self.capture(Market.CN, CN_CAPTURE + timedelta(minutes=5), append=True, scope="anchors")
+
+        raw = self.runtime / "data" / "raw" / "CN"
+        series, _, latest, audit = load_market_anchors(raw, Market.CN, DAY, cutoff)
+        benchmark = next(item for item in series if item.symbol == "sh000001")
+        self.assertEqual(benchmark.bars[-1].close, 104)
+        self.assertGreater(benchmark.available_at, CN_CAPTURE)
+        self.assertLessEqual(latest, cutoff)
+        self.assertEqual((audit["batches_loaded"], audit["batches_late"], audit["late_responses"]), (2, 1, 7))
+
+        report = report_market(Market.CN, self.runtime, cutoff_at=cutoff)
+        self.assertEqual(report.summary["post_count"], 1)
+        self.assertIn(XUEQIU_UNAUTHORIZED, report.summary["status_flags"])
+        self.assertEqual(report.summary["audit"]["anchor"]["batches_late"], 1)
+
     def test_us_and_cn_cli_reports_use_real_pipeline_with_mocked_external_services(self):
-        us_receipt = self.capture(Market.US, US_CAPTURE)
+        us_receipt = self.capture(Market.US, US_CAPTURE, append=True, scope="all")
         cn_receipt = self.capture(Market.CN, CN_CAPTURE)
         us_ledger = EmotionLedger(Market.US, self.runtime)
         for index, day in enumerate(prior_sessions(25)):
@@ -382,27 +421,37 @@ class DailyReportTests(unittest.TestCase):
         unknown = platform / "unrelated.json"
         receipt = (platform.parent / "_receipts" / (DAY - timedelta(days=60)).isoformat()
                    / ("a" * 32 + ".json"))
-        receipt.parent.mkdir()
-        for path in (remove, keep, unknown, receipt):
+        old_batch = platform / (DAY - timedelta(days=60)).isoformat() / "223000Z_abcdef01.json"
+        old_mixed_batch = platform / (DAY - timedelta(days=61)).isoformat() / "223000Z_abcdef02.json"
+        unknown_nested = old_mixed_batch.with_name("unrelated.json")
+        keep_batch = platform / (DAY - timedelta(days=59)).isoformat() / old_batch.name
+        for path in (remove, keep, unknown, receipt, old_batch, old_mixed_batch, unknown_nested, keep_batch):
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"synthetic raw")
         deliver_report(report, self.runtime, notify=True, sync=True, dry_run=True, prune_raw=True)
         self.assert_rclone_commands(dry_run=True)
         self.smtp.assert_not_called()
         self.bark.assert_not_called()
         self.assertTrue(remove.exists())
+        self.assertTrue(old_batch.exists())
         self.rclone.reset_mock()
         self.rclone.side_effect = subprocess.CalledProcessError(1, ["rclone"])
         with self.assertRaisesRegex(OSError, "rclone"):
             deliver_report(report, self.runtime, sync=True, prune_raw=True)
         self.assertTrue(remove.exists())
         self.assertTrue(receipt.exists())
+        self.assertTrue(old_batch.exists())
         self.rclone.reset_mock(side_effect=True)
         deliver_report(report, self.runtime, sync=True, prune_raw=True)
         self.assert_rclone_commands(dry_run=False)
         self.assertFalse(remove.exists())
         self.assertFalse(receipt.parent.exists())
+        self.assertFalse(old_batch.parent.exists())
+        self.assertFalse(old_mixed_batch.exists())
         self.assertTrue(keep.exists())
         self.assertTrue(unknown.exists())
+        self.assertTrue(keep_batch.exists())
+        self.assertTrue(unknown_nested.exists())
 
     def test_notifier_ignores_other_flags_and_sends_all_documented_alerts(self):
         notify_report("subject", "body", "<html></html>", "fixture.html", (WEAK_MARKET, "XHS_NOT_PROVIDED"),
@@ -515,22 +564,30 @@ class LedgerAndAnchorTests(unittest.TestCase):
 class SystemdTemplateTests(unittest.TestCase):
     def test_calendar_and_service_commands_match_market_sessions(self):
         directory = Path(__file__).resolve().parents[1] / "deploy" / "systemd"
-        for service, calendar, commands in (
-            ("cn-capture", "16:00:00 Asia/Shanghai", ("capture --market CN --current-session",)),
-            ("cn-report", "18:05:00 Asia/Shanghai",
+        for service, zone, times, commands in (
+            ("cn-intraday", "Asia/Shanghai", ("09:30", "11:35", "13:30", "15:05"),
+             ("capture --market CN --current-session --append --scope social",)),
+            ("cn-capture", "Asia/Shanghai", ("16:00",),
+             ("capture --market CN --current-session --append --scope all",)),
+            ("cn-report", "Asia/Shanghai", ("18:05",),
              ("report --market CN --current-session --notify --sync --prune-raw",)),
-            ("us-daily", "17:30:00 America/New_York",
-             ("capture --market US --current-session", "report --market US --current-session --notify --sync --prune-raw")),
+            ("us-intraday", "America/New_York", ("09:30", "12:30", "15:30"),
+             ("capture --market US --current-session --append --scope social",)),
+            ("us-daily", "America/New_York", ("17:30",),
+             ("capture --market US --current-session --append --scope all",
+              "report --market US --current-session --notify --sync --prune-raw")),
         ):
             with self.subTest(service=service):
                 timer = (directory / f"emotion-index-{service}.timer").read_text()
-                self.assertIn(f"OnCalendar=Mon..Fri *-*-* {calendar}", timer)
+                calendars = [line for line in timer.splitlines() if line.startswith("OnCalendar=")]
+                self.assertEqual(calendars, [f"OnCalendar=Mon..Fri *-*-* {time_}:00 {zone}" for time_ in times])
                 self.assertIn("Persistent=false", timer)
                 unit = (directory / f"emotion-index-{service}.service").read_text()
                 self.assertIn("EnvironmentFile=/etc/emotion-index/emotion-index.env", unit)
                 actual = [line.split("/.venv/bin/emotion-index ", 1)[1] for line in unit.splitlines()
                           if line.startswith("ExecStart=")]
                 self.assertEqual(tuple(actual), commands)
+                self.assertEqual(unit.count("/.runtime/tmp/scheduled.lock "), len(commands))
                 self.assertNotIn("--allow-peak", unit)
 
 

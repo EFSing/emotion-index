@@ -68,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     capture_parser = subparsers.add_parser("capture", help="Freeze public source responses for one market")
     capture_parser.add_argument("--market", choices=[market.value for market in Market], required=True)
     capture_parser.add_argument("--current-session", action="store_true", help="Skip weekends and configured holidays")
+    capture_parser.add_argument("--append", action="store_true", help="Freeze a new immutable batch for each platform")
+    capture_parser.add_argument("--scope", choices=("all", "social", "anchors"), default="all",
+                                help="Capture social feeds, market anchors, or both (default)")
     score_parser = subparsers.add_parser(
         "score", help="Score one market's frozen social posts as JSON",
         epilog="Reads DEEPSEEK_API_KEY and optional EMOTION_INDEX_DEEPSEEK_HOLIDAYS (comma-separated ISO dates).",
@@ -93,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.current_session and scheduled_session_date(market) is None:
                 return 0
-            receipt = capture_market(market)
+            receipt = capture_market(market, append=args.append, scope=args.scope)
         except (OSError, ValueError) as error:
             capture_parser.exit(2, f"{capture_parser.prog}: {error}\n")
         print(receipt)

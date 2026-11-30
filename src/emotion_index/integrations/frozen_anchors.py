@@ -1,4 +1,4 @@
-"""Decode provider bars and CNN scores from verified PR-2 snapshots."""
+"""Decode provider bars and CNN scores from verified frozen snapshots."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from emotion_index.domain.anchor import DailyBar, MarketSeries
 from emotion_index.domain.market import Market, MarketAnchor
 from emotion_index.domain.models import parse_utc_timestamp
-from emotion_index.integrations.capture import load_frozen_responses
+from emotion_index.integrations.capture import SNAPSHOT_ERRORS, iter_platform_snapshot_paths, load_frozen_snapshot
 from emotion_index.integrations.providers.cn_anchor import SYMBOLS as CN_SYMBOLS
 from emotion_index.integrations.providers.us_anchor import SYMBOLS as US_SYMBOLS
 from emotion_index.integrations.providers.us_anchor import cboe_vix_bars
@@ -49,19 +49,40 @@ def load_market_anchors(
     raw_market: Path, market: Market, day: date, cutoff_at: datetime | None,
 ) -> tuple[tuple[MarketSeries, ...], MarketAnchor | None, datetime | None, dict]:
     platform = "us_anchor" if market is Market.US else "cn_anchor"
-    identity = {"schema_version": 1, "market": market.value, "platform": platform, "capture_date": day.isoformat()}
-    diagnostics = {"eligible_observations": [], "late_responses": 0, "invalid_responses": 0}
-    try:
-        responses = load_frozen_responses(raw_market / platform / f"{day}.json", identity=identity)
-    except FileNotFoundError:
-        return (), None, None, {**diagnostics, "status": "SNAPSHOT_MISSING"}
-    except (OSError, *INVALID_DATA):
-        return (), None, None, {**diagnostics, "status": "SNAPSHOT_UNREADABLE_OR_INVALID"}
+    identity = {"market": market.value, "platform": platform, "capture_date": day.isoformat()}
+    diagnostics = {
+        "eligible_observations": [], "late_responses": 0, "invalid_responses": 0,
+        "batches_loaded": 0, "batches_invalid": 0, "batches_late": 0,
+    }
+    responses = []
+    latest = None
+    for path in iter_platform_snapshot_paths(raw_market, platform, day):
+        try:
+            snapshot = load_frozen_snapshot(path, identity=identity)
+        except SNAPSHOT_ERRORS:
+            diagnostics["batches_invalid"] += 1
+            diagnostics["invalid_responses"] += 1
+            continue
+        if snapshot.is_late_batch(cutoff_at):
+            diagnostics["batches_late"] += 1
+            diagnostics["late_responses"] += sum(response.reason is None for response in snapshot.responses)
+            continue
+        diagnostics["batches_loaded"] += 1
+        responses.extend(snapshot.responses)
+        if snapshot.schema_version == 2 and any(response.reason is None for response in snapshot.responses):
+            latest = max(latest or snapshot.fetched_at, snapshot.fetched_at)
+
+    if not diagnostics["batches_loaded"]:
+        status = "SNAPSHOT_MISSING"
+        if diagnostics["batches_invalid"]:
+            status = "SNAPSHOT_UNREADABLE_OR_INVALID"
+        elif diagnostics["batches_late"]:
+            status = "SNAPSHOT_AFTER_CUTOFF"
+        return (), None, None, {**diagnostics, "status": status}
 
     series = {}
     cnn = None
     cboe_vix = None
-    latest = None
     for response in sorted(responses, key=lambda item: item.fetched_at):
         if response.reason is not None:
             diagnostics["invalid_responses"] += 1
@@ -69,7 +90,7 @@ def load_market_anchors(
         if cutoff_at is not None and response.fetched_at > cutoff_at:
             diagnostics["late_responses"] += 1
             continue
-        latest = response.fetched_at
+        latest = max(latest or response.fetched_at, response.fetched_at)
         try:
             provider, _, symbol = response.source.partition(":")
             if market is Market.US and provider == "cnn_fear_and_greed":

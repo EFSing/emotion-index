@@ -14,7 +14,9 @@ from emotion_index.integrations.deepseek_client import (
     MAX_BATCH_SIZE, MIN_BATCH_SIZE, MODEL_NAME, PROMPT_VERSION, DeepSeekClient,
     DeepSeekScore, DeepSeekUnavailable,
 )
-from emotion_index.integrations.frozen_posts import latest_capture_date, load_market_config, load_market_posts
+from emotion_index.integrations.frozen_posts import (
+    latest_capture_date, load_market_config, load_market_posts, utc_date_span,
+)
 from emotion_index.integrations.score_cache import ScoreCache, content_hash, normalize_text
 from emotion_index.sentiment.bilingual_lexicon import MODEL_NAME as LEXICON_MODEL
 from emotion_index.sentiment.bilingual_lexicon import SCORING_MODE as LEXICON_MODE
@@ -181,8 +183,8 @@ def collect_market_scores(
     now = utc_now()
     if day > now.date():
         raise ValueError("--capture-date 晚于当前 UTC 日期。")
-    posts, latest, sources = load_market_posts(raw_market, market, day, weights.platforms, sectors)
     if cutoff_at is None:
+        _, latest, _ = load_market_posts(raw_market, market, day, weights.platforms, sectors, cutoff_at=now)
         observed = [stamp for stamp in (latest, latest_observation) if stamp is not None]
         cutoff_at = min(now, max(observed, default=datetime.combine(day, time.max, timezone.utc)))
     if cutoff_at.utcoffset() is None or cutoff_at > now:
@@ -192,6 +194,10 @@ def collect_market_scores(
     window = ObservationWindow(
         f"{market.value}-{day.isoformat()}", market.value, day.isoformat(), session,
         window_start, cutoff_at, tuple(sorted(weights.platforms)),
+    )
+    load_days = utc_date_span(window_start.astimezone(timezone.utc).date(), cutoff_at.astimezone(timezone.utc).date())
+    posts, _, sources = load_market_posts(
+        raw_market, market, day, weights.platforms, sectors, days=load_days, cutoff_at=cutoff_at,
     )
     unique_posts = _deduplicate(posts)
     audit = select_market_posts(window, tuple(route_market_post(post, sectors) for post in unique_posts), weights)

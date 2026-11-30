@@ -17,6 +17,7 @@ from emotion_index.domain.market import Market
 from emotion_index.integrations.deepseek_client import (
     MODEL_NAME, PROMPT_VERSION, DeepSeekClient, DeepSeekUnavailable, PeakHoursError,
 )
+from emotion_index.integrations.frozen_posts import capture_dates
 from emotion_index.integrations.score_cache import ScoreCache
 
 CAPTURED = datetime(2026, 11, 27, 8, tzinfo=timezone.utc)
@@ -68,9 +69,7 @@ class ScoringTests(unittest.TestCase):
         ))
         self.enterContext(patch("socket.create_connection", side_effect=AssertionError("Live network is forbidden")))
 
-    def freeze(self, platform, *observations, market=Market.US, day=DAY):
-        path = self.runtime / "data" / "raw" / market.value / platform / f"{day}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
+    def freeze(self, platform, *observations, market=Market.US, day=DAY, append=False):
         entries = []
         for source, fetched, item in observations:
             body = item if isinstance(item, bytes) else json.dumps(item).encode()
@@ -79,10 +78,19 @@ class ScoringTests(unittest.TestCase):
                 "fetched_at": fetched.isoformat(), "available_at": fetched.isoformat(),
                 "payload_base64": base64.b64encode(body).decode(), "sha256": hashlib.sha256(body).hexdigest(),
             })
-        snapshot_time = max(entry["available_at"] for entry in entries)
-        path.write_text(json.dumps({"schema_version": 1, "market": market.value, "platform": platform,
-                                    "capture_date": day.isoformat(), "responses": entries,
-                                    "fetched_at": snapshot_time, "available_at": snapshot_time}), encoding="utf-8")
+        fetched = max(observation[1] for observation in observations)
+        snapshot_time = fetched.isoformat()
+        directory = self.runtime / "data" / "raw" / market.value / platform
+        document = {"schema_version": 1, "market": market.value, "platform": platform,
+                    "capture_date": day.isoformat(), "responses": entries,
+                    "fetched_at": snapshot_time, "available_at": snapshot_time}
+        path = directory / f"{day}.json"
+        if append:
+            batch_id = f"{fetched:%H%M%SZ}_00000000"
+            path = directory / day.isoformat() / f"{batch_id}.json"
+            document.update(schema_version=2, batch_id=batch_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(document), encoding="utf-8")
         return path
 
     @staticmethod
@@ -375,6 +383,42 @@ class ScoringTests(unittest.TestCase):
                 self.assertEqual(result["scoring_mode"], "NO_POSTS")
                 self.assertEqual(result["audit"]["sources"]["bluesky"]["status"], "SNAPSHOT_UNREADABLE_OR_INVALID")
                 self.network.assert_not_called()
+
+    def test_scoring_merges_utc_days_and_skips_late_or_corrupt_batches(self):
+        previous_day = DAY - timedelta(days=1)
+        previous = CAPTURED - timedelta(hours=9)
+        first_today = CAPTURED.replace(hour=0, minute=5)
+        published = previous - timedelta(minutes=5)
+        original = self.bluesky(1, "original bullish $SMH", published, likes=1)
+        edited = self.bluesky(1, "edited $SMH", published, likes=9999)
+        self.freeze("bluesky", ("broad_market", previous, {"posts": [original]}), day=previous_day)
+        self.freeze("bluesky", ("broad_market", first_today, {"posts": [edited, self.bluesky(2, published=published)]}),
+                    append=True)
+        self.freeze("bluesky", ("broad_market", CAPTURED, {"posts": [self.bluesky(3)]}), append=True)
+        corrupt = self.freeze("bluesky", ("tech_growth", CAPTURED - timedelta(minutes=5), {"posts": []}), append=True)
+        document = json.loads(corrupt.read_bytes())
+        document["responses"][0]["sha256"] = "0" * 64
+        corrupt.write_text(json.dumps(document), encoding="utf-8")
+        self.freeze("bluesky",
+                    ("broad_market", CAPTURED - timedelta(minutes=1), {"posts": [self.bluesky(4)]}),
+                    ("tech_growth", CAPTURED + timedelta(minutes=1), {"posts": []}), append=True)
+
+        raw = self.runtime / "data" / "raw" / "US"
+        (raw / "bluesky" / "2026-11-28").mkdir()
+        self.assertEqual(capture_dates(raw), {previous_day, DAY})
+        offset = timezone(timedelta(hours=-10))
+        result = self.score(cutoff_at=CAPTURED.astimezone(offset))
+        self.assertEqual(result["capture_date"], DAY.isoformat())
+        self.assertEqual(result["audit"]["duplicate_posts"], 1)
+        self.assertEqual(result["audit"]["eligible_posts"], 3)
+        counts = result["audit"]["sources"]["bluesky"]
+        self.assertEqual((counts["batches_loaded"], counts["batches_invalid"], counts["batches_late"]), (3, 1, 1))
+        self.assertEqual(counts["invalid_responses"], 1)
+        first = next(row for row in result["scores"] if row["post_id"] == original["uri"])
+        self.assertEqual(first["available_at"], previous.isoformat())
+        self.assertEqual(set(row["text"] for row in input_posts(self.network.call_args.args[0])), {
+            original["record"]["text"], "bullish $SMH 2", "bullish $SMH 3",
+        })
 
     def test_concurrent_reservations_keep_market_under_daily_limit(self):
         def reserve(start):

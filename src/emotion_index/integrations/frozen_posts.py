@@ -1,10 +1,10 @@
-"""Read PR-2 frozen public responses as timestamped social posts."""
+"""Read verified frozen public responses as timestamped social posts."""
 
 from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from functools import partial
 from hashlib import sha256
@@ -14,7 +14,9 @@ from xml.etree import ElementTree
 
 from emotion_index.domain.market import Market, MarketSectors, MarketWeights
 from emotion_index.domain.models import SocialPost, parse_utc_timestamp
-from emotion_index.integrations.capture import load_frozen_responses
+from emotion_index.integrations.capture import (
+    SNAPSHOT_ERRORS, is_batch_filename, iter_platform_snapshot_paths, load_frozen_snapshot,
+)
 from emotion_index.integrations.providers.http import Response
 from emotion_index.integrations.providers.xhs_inbox import parse_posts as parse_xhs
 
@@ -38,8 +40,11 @@ def load_market_config(market: Market) -> tuple[MarketWeights, MarketSectors]:
 
 def capture_dates(raw_market: Path) -> frozenset[date]:
     dates = []
-    names = [path.stem for path in raw_market.glob("*/*.json")]
-    names.extend(path.name for path in (raw_market / "_receipts").glob("*") if path.is_dir())
+    names = [path.stem for path in raw_market.glob("*/*.json") if path.is_file()]
+    names.extend(
+        path.parent.name for path in raw_market.glob("*/*/*.json")
+        if path.is_file() and (path.parent.parent.name == "_receipts" or is_batch_filename(path.name))
+    )
     for name in names:
         try:
             day = date.fromisoformat(name)
@@ -57,47 +62,74 @@ def latest_capture_date(raw_market: Path) -> date:
     return max(dates)
 
 
+def utc_date_span(start_day: date, end_day: date) -> tuple[date, ...]:
+    """Return the inclusive UTC dates intersecting a replay window."""
+    return tuple(start_day + timedelta(days=offset) for offset in range((end_day - start_day).days + 1))
+
+
 def load_market_posts(
     raw_market: Path, market: Market, day: date, platforms: frozenset[str], sectors: MarketSectors,
+    *, days: tuple[date, ...] | None = None, cutoff_at: datetime | None = None,
 ) -> tuple[tuple[SocialPost, ...], datetime | None, dict[str, dict[str, int | str]]]:
     posts = []
     latest = None
     diagnostics = {}
     tracked_symbols = frozenset(symbol for symbol, _ in sectors.by_symbol)
+    load_days = (day,) if days is None else tuple(sorted(set(days)))
     for platform in sorted(platforms):
-        counts = {"parsed_posts": 0, "invalid_rows": 0, "invalid_responses": 0}
+        counts = {
+            "parsed_posts": 0, "invalid_rows": 0, "invalid_responses": 0,
+            "batches_loaded": 0, "batches_invalid": 0, "batches_late": 0,
+        }
         diagnostics[platform] = counts
-        path = raw_market / platform / f"{day.isoformat()}.json"
-        identity = {"schema_version": 1, "market": market.value, "platform": platform, "capture_date": day.isoformat()}
-        try:
-            responses = load_frozen_responses(path, identity=identity)
-        except FileNotFoundError:
-            counts["status"] = "SNAPSHOT_MISSING"
-            continue
-        except (OSError, *POST_ERRORS):
+        for snapshot_day in load_days:
+            identity = {"market": market.value, "platform": platform, "capture_date": snapshot_day.isoformat()}
+            for path in iter_platform_snapshot_paths(raw_market, platform, snapshot_day):
+                try:
+                    snapshot = load_frozen_snapshot(path, identity=identity)
+                except SNAPSHOT_ERRORS:
+                    counts["batches_invalid"] += 1
+                    counts["invalid_responses"] += 1
+                    continue
+                if snapshot.is_late_batch(cutoff_at):
+                    counts["batches_late"] += 1
+                    continue
+                counts["batches_loaded"] += 1
+                for response in snapshot.responses:
+                    if response.reason is not None:
+                        counts["invalid_responses"] += 1
+                        continue
+                    observed_at = snapshot.fetched_at if snapshot.schema_version == 2 else response.fetched_at
+                    if latest is None or observed_at > latest:
+                        latest = observed_at
+                    if platform != "apewisdom":
+                        _collect_posts(posts, counts, platform, market, response, tracked_symbols)
+        if counts["batches_loaded"]:
+            counts["status"] = "AGGREGATE_ONLY" if platform == "apewisdom" else "VERIFIED"
+        elif counts["batches_invalid"]:
             counts["status"] = "SNAPSHOT_UNREADABLE_OR_INVALID"
-            continue
-        counts["status"] = "AGGREGATE_ONLY" if platform == "apewisdom" else "VERIFIED"
-        for response in responses:
-            if response.reason is not None:
-                counts["invalid_responses"] += 1
-                continue
-            if latest is None or response.fetched_at > latest:
-                latest = response.fetched_at
-            if platform == "apewisdom":
-                continue
-            try:
-                parsed, rejected = _parse(platform, market, response, tracked_symbols)
-            except (ElementTree.ParseError, LookupError, *POST_ERRORS):
-                counts["invalid_responses"] += 1
-                continue
-            counts["parsed_posts"] += len(parsed)
-            counts["invalid_rows"] += rejected
-            if parsed or not rejected:
-                observed_at = response.fetched_at.isoformat()
-                counts["first_usable_at"] = min(counts.get("first_usable_at", observed_at), observed_at)
-            posts.extend(parsed)
+        elif counts["batches_late"]:
+            counts["status"] = "SNAPSHOT_AFTER_CUTOFF"
+        else:
+            counts["status"] = "SNAPSHOT_MISSING"
     return tuple(posts), latest, diagnostics
+
+
+def _collect_posts(
+    posts: list[SocialPost], counts: dict[str, int | str], platform: str, market: Market,
+    response: Response, tracked_symbols: frozenset[str],
+) -> None:
+    try:
+        parsed, rejected = _parse(platform, market, response, tracked_symbols)
+    except (ElementTree.ParseError, LookupError, *POST_ERRORS):
+        counts["invalid_responses"] += 1
+        return
+    counts["parsed_posts"] += len(parsed)
+    counts["invalid_rows"] += rejected
+    if parsed or not rejected:
+        observed_at = response.fetched_at.isoformat()
+        counts["first_usable_at"] = min(counts.get("first_usable_at", observed_at), observed_at)
+    posts.extend(parsed)
 
 
 def _parse(

@@ -37,19 +37,18 @@
 - **历史账本与自包含日报**：新增 `domain/ledger.py`、`integrations/ledger.py`（跨进程文件锁 + 按交易日幂等 JSONL 账本）与 `reporting/html_report.py` V2 三轨中文离线 HTML 日报（零外部资源、内联 SVG 趋势图、四大板块温度表、背离警示、JSON 审计区）及只读 `emotion_summary_<market>_<YYYY-MM-DD>.json` 契约。
 - **通知、归档与定时模板**：新增 `integrations/notifier.py`（SMTP 邮件 + Bark 4 类核心告警）、`integrations/gdrive_sync.py`（rclone 增量归档至 `EmotionIndex/` + 成功后 60 天本地 raw 清理）与 `deploy/systemd/` 定时服务模板及部署手册。
 
-## V2 实盘兼容性修复与 V2.1 数据扩容规划（`codex/deepseek-flash-deploy` 分支）
+## V2 实盘兼容性修复与 V2.1 数据扩容规划
 
-- **实盘兼容性修复（3 笔提交，待合入 `main`）**：
+- **Phase 0 已合入 `main`**（快进至 `61f5c65`）：
   - 将 DeepSeek 打分模型切换至现役 `deepseek-flash`（禁用思考模式），修复腾讯前复权日线接口兼容，迁移 Bluesky 至官方多作者公开 Feed（`app.bsky.feed.getFeed`），并为美股 VIX 增补官方 Cboe 历史 CSV 回退通道。
   - 完成跨设备路径规范化（`AGENTS.md`、`HANDOFF.md`、`README.md` 去除单机硬编码路径，兼容 `uv` 与标准 `venv`）。
 - **实盘验收暴露的数据量瓶颈与 V2.1 方案定稿**：
   - `2026-11-29` 实盘验收暴露单日单次冻结丢盘中流、无翻页/覆盖面窄、ApeWisdom 占权却被跳过、板块预路由仅认代码、Top-100 无板块保底（防御红利板块 US 0 条 / CN 1 条）及缺少研究导出与历史探索样本等问题。
-  - 已完成 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 定稿（Phase 0 收口 + PR-5 ～ PR-8），尚未开始 V2.1 代码编写。
+  - 已完成 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 定稿（Phase 0 收口 + PR-5 ～ PR-8）。
 
 ## 当前所处阶段与待推进事项
 
-- **当前状态**：`V2_1_PLAN_APPROVED_PENDING_EXECUTION`（V2 代码与实盘兼容修复已就绪；V2.1 数据扩容计划已拍板并同步至远端分支 `codex/deepseek-flash-deploy`）。
+- **当前状态**：`V2_1_PR_5_PENDING_ACCEPTANCE`。PR-5 完成盘中追加批次、旧快照兼容、跨 UTC 日回放与双市场定时模板。
 - **下一步**：
-  1. 在新设备拉取 `origin/codex/deepseek-flash-deploy`，确认远端 CI 全绿后将当前分支合并回 `main`（Phase 0）。
-  2. 严格按 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 依次实施并验收 **PR-5 → PR-6 → PR-7 → PR-8**。
-  3. 完成后执行工作日实盘干跑验收并启用更新后的 VPS 盘中+收盘 systemd 定时任务。
+  1. 验收并合并 PR-5，再按 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 依次实施并验收 **PR-6 → PR-7 → PR-8**。
+  2. 完成后执行工作日实盘干跑验收并启用更新后的 VPS 盘中与收盘 systemd 定时任务。

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from emotion_index.app.cli import main
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import ObservationWindow, parse_utc_timestamp
-from emotion_index.integrations.capture import capture_market, load_available_responses
+from emotion_index.integrations.capture import capture_market, iter_platform_snapshot_paths, load_available_responses
 from emotion_index.integrations.providers.bluesky import PUBLIC_FEEDS
 from emotion_index.integrations.providers.us_anchor import CBOE_VIX_URL
 from emotion_index.integrations.providers.xhs_inbox import parse_posts
@@ -84,8 +84,8 @@ class CaptureTests(unittest.TestCase):
         ))
         self.enterContext(patch("socket.create_connection", side_effect=AssertionError("Live network is forbidden")))
 
-    def capture(self, market=Market.US, env=None, clock=None):
-        receipt = capture_market(market, self.runtime, env=env or {}, clock=clock or (lambda: NOW))
+    def capture(self, market=Market.US, env=None, clock=None, **options):
+        receipt = capture_market(market, self.runtime, env=env or {}, clock=clock or (lambda: NOW), **options)
         return json.loads(receipt.read_bytes())
 
     def snapshot_path(self, market, platform):
@@ -293,6 +293,75 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(platforms["apewisdom"]["reason"], "SNAPSHOT_UNREADABLE_OR_INVALID")
         self.assertEqual(platforms["stocktwits"]["status"], "REUSED")
 
+    def test_append_retries_partial_platform_in_new_immutable_batch(self):
+        def fail_qqq(request, timeout):
+            if request.full_url.endswith("/QQQ.json"):
+                return response(b"<html>not JSON</html>")
+            return public_api_stub(request, timeout)
+
+        self.network.side_effect = fail_qqq
+        receipt = self.platforms(self.capture(append=True, scope="social"))
+        self.assertNotIn("us_anchor", receipt)
+        self.assertEqual(receipt["stocktwits"]["status"], "PARTIAL")
+        raw = self.runtime / "data" / "raw" / "US"
+        first = raw / receipt["stocktwits"]["snapshot"]
+        original = first.read_bytes()
+        self.assertRegex(first.name, r"^223000Z_[0-9a-f]{8}\.json$")
+        self.assertEqual(first.parent.name, DAY)
+        document = json.loads(original)
+        self.assertEqual(document["schema_version"], 2)
+        self.assertEqual(document["batch_id"], first.stem)
+        self.assertEqual(document["fetched_at"], document["available_at"])
+        self.assertEqual(len(load_available_responses(first, NOW)), 5)
+
+        self.network.side_effect = public_api_stub
+        retried = self.platforms(self.capture(append=True, scope="social"))["stocktwits"]
+        self.assertEqual(retried["status"], "CAPTURED")
+        second = raw / retried["snapshot"]
+        self.assertNotEqual(second, first)
+        self.assertEqual(first.read_bytes(), original)
+        self.assertEqual(len(load_available_responses(second, NOW)), 6)
+        self.assertFalse(self.snapshot_path(Market.US, "stocktwits").exists())
+        self.assertCountEqual(iter_platform_snapshot_paths(raw, "stocktwits", NOW.date()), (first, second))
+
+    def test_anchor_scope_and_batch_visibility_at_utc_rollover(self):
+        start = NOW.replace(hour=23, minute=59, second=58)
+        ticks = count()
+        receipt = self.capture(Market.CN, clock=lambda: start + timedelta(seconds=next(ticks)),
+                               append=True, scope="anchors")
+        only_anchor, = receipt["platforms"]
+        self.assertEqual(only_anchor["platform"], "cn_anchor")
+        self.assertEqual(receipt["capture_date"], DAY)
+        self.assertEqual(self.network.call_count, 7)
+        batch = self.runtime / "data" / "raw" / "CN" / only_anchor["snapshot"]
+        self.assertEqual(batch.parent.name, (NOW.date() + timedelta(days=1)).isoformat())
+        self.assertEqual(load_available_responses(batch, start + timedelta(seconds=1)), ())
+        self.assertEqual(len(load_available_responses(batch, start + timedelta(seconds=7))), 7)
+        with self.assertRaisesRegex(ValueError, "scope"):
+            self.capture(scope="unknown")
+
+    def test_append_deduplicates_xhs_bytes_in_legacy_and_new_batches(self):
+        published = (NOW - timedelta(hours=1)).isoformat()
+        post = {"post_id": "local-1", "text": "First observation", "published_at": published}
+        self.inbox("cn-legacy.json", "CN", [post])
+        self.capture(Market.CN)
+        self.inbox("cn-new.json", "CN", [{**post, "post_id": "local-2"}])
+        self.inbox("cn-new-copy.json", "CN", [{**post, "post_id": "local-2"}])
+        first = self.platforms(self.capture(Market.CN, append=True, scope="social"))["xhs"]
+        self.assertEqual(first["status"], "CAPTURED")
+        self.assertEqual([row["reason"] for row in first["responses"]],
+                         ["ALREADY_FROZEN_TODAY", None, "ALREADY_FROZEN_TODAY"])
+        raw = self.runtime / "data" / "raw" / "CN"
+        stored, = load_available_responses(raw / first["snapshot"], NOW)
+        self.assertEqual(json.loads(stored.body)["posts"][0]["post_id"], "local-2")
+
+        repeated = self.platforms(self.capture(Market.CN, append=True, scope="social"))["xhs"]
+        self.assertEqual(repeated["status"], "REUSED")
+        self.assertEqual(repeated["reason"], "ALREADY_FROZEN_TODAY")
+        self.assertIsNone(repeated["snapshot"])
+        self.assertCountEqual(iter_platform_snapshot_paths(raw, "xhs", NOW.date()),
+                              (self.snapshot_path(Market.CN, "xhs"), raw / first["snapshot"]))
+
     def test_write_failure_does_not_prevent_other_platforms(self):
         def publisher(path, content):
             if path.parent.name == "apewisdom":
@@ -324,5 +393,9 @@ class CaptureTests(unittest.TestCase):
         target = self.runtime / "receipt.json"
         with patch("emotion_index.app.cli.capture_market", return_value=target) as capture, redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["capture", "--market", "CN"]), 0)
-        capture.assert_called_once_with(Market.CN)
+        capture.assert_called_once_with(Market.CN, append=False, scope="all")
         self.assertEqual(output.getvalue().strip(), str(target))
+
+        with patch("emotion_index.app.cli.capture_market", return_value=target) as capture, redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["capture", "--market", "US", "--append", "--scope", "anchors"]), 0)
+        capture.assert_called_once_with(Market.US, append=True, scope="anchors")

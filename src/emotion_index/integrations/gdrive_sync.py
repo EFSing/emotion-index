@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from emotion_index.domain.market import Market
+from emotion_index.integrations.capture import is_batch_filename
 
 SYNC_DIRECTORIES = (
     ("data/raw", "raw"),
@@ -71,19 +72,20 @@ def prune_raw_snapshots(runtime: Path, *, today: date, keep_days: int = 60) -> i
         for platform in market_dir.iterdir():
             if not _local_directory(platform):
                 continue
-            if platform.name == "_receipts":
-                for day_dir in platform.iterdir():
-                    if not _local_directory(day_dir) or not _older_than(day_dir.name, earliest):
-                        continue
-                    for receipt in day_dir.glob("*.json"):
-                        if re.fullmatch(r"[0-9a-f]{32}", receipt.stem) and receipt.is_file() and not receipt.is_symlink():
-                            receipt.unlink()
-                            removed += 1
-                    if not any(day_dir.iterdir()):
-                        day_dir.rmdir()
-            else:
+            receipts = platform.name == "_receipts"
+            if not receipts:
                 for snapshot in platform.glob("*.json"):
                     if _older_than(snapshot.stem, earliest) and snapshot.is_file() and not snapshot.is_symlink():
                         snapshot.unlink()
                         removed += 1
+            for day_dir in platform.iterdir():
+                if not _local_directory(day_dir) or not _older_than(day_dir.name, earliest):
+                    continue
+                for item in day_dir.glob("*.json"):
+                    matches = (re.fullmatch(r"[0-9a-f]{32}", item.stem) if receipts else is_batch_filename(item.name))
+                    if matches and item.is_file() and not item.is_symlink():
+                        item.unlink()
+                        removed += 1
+                if not any(day_dir.iterdir()):
+                    day_dir.rmdir()
     return removed
