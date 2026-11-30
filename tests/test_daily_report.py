@@ -66,6 +66,16 @@ def json_response(body, status=200):
     return stream
 
 
+def cls_response(published):
+    xml = (
+        f"<rss><channel><item><guid>fixture-cn</guid><title>暴跌恐慌 $159915</title>"
+        f"<pubDate>{published.isoformat()}</pubDate></item></channel></rss>"
+    )
+    stream = io.BytesIO(xml.encode())
+    stream.code = 200
+    return stream
+
+
 def deepseek_reply(request, timeout):
     messages = json.loads(request.data)["messages"]
     posts = json.loads(messages[1]["content"])["posts"]
@@ -166,14 +176,7 @@ class DailyReportTests(unittest.TestCase):
         if url.path == "/xueqiu":
             return json_response({}, 403)
         if url.path == "/cls":
-            xml = (
-                f"<rss><channel><item><guid>fixture-cn</guid><title>暴跌恐慌 $159915</title>"
-                f"<pubDate>{(CN_CAPTURE - timedelta(minutes=30)).isoformat()}</pubDate>"
-                "</item></channel></rss>"
-            )
-            stream = io.BytesIO(xml.encode())
-            stream.code = 200
-            return stream
+            return cls_response(CN_CAPTURE - timedelta(minutes=30))
         raise AssertionError(f"Unexpected fixture request: {url.hostname}{url.path}")
 
     def capture(self, market, at, **options):
@@ -350,6 +353,7 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(result["scoring_mode"], "NO_POSTS")
         self.assertEqual(result["volume_flag"], "NO_SOURCE_DATA")
         self.assertEqual(result["audit"]["scoring"]["late_unavailable_count"], 1)
+        self.assertNotIn("first_usable_at", result["audit"]["scoring"]["sources"]["cls"])
         self.assertEqual(result["audit"]["anchor"]["late_responses"], 7)
         self.assertIsNone(result["market_anchor"])
         self.assertIsNone(result["composite_score"])
@@ -360,6 +364,73 @@ class DailyReportTests(unittest.TestCase):
             before=DAY + timedelta(days=1), cutoff_at=NOW,
         )
         self.assertEqual(recorded.volume_observations(), ())
+
+    def capture_previous_morning(self):
+        morning = CN_CAPTURE - timedelta(hours=30)
+        self.provider.side_effect = lambda request, timeout: cls_response(morning - timedelta(minutes=10))
+        receipt = self.capture(Market.CN, morning, append=True, scope="social")
+        sources = {source["platform"]: source for source in receipt["platforms"]}
+        self.assertEqual(sources["cls"]["status"], "CAPTURED")
+        self.provider.side_effect = self.public_api
+
+    def assert_missing_volume(self, result, cls_status):
+        self.assertEqual(result["post_count"], 0)
+        self.assertEqual(result["volume_flag"], "NO_SOURCE_DATA")
+        self.assertIsNone(result["volume_zscore_20d"])
+        cls = result["audit"]["scoring"]["sources"]["cls"]
+        self.assertEqual(cls["status"], cls_status)
+        self.assertEqual(cls["batches_loaded"], 0)
+        self.assertNotIn("first_usable_at", cls)
+        recorded, = EmotionLedger(Market.CN, self.runtime).read_history(
+            before=DAY + timedelta(days=1), cutoff_at=NOW,
+        )
+        self.assertEqual(recorded.volume_observations(), ())
+        self.deepseek.assert_not_called()
+
+    def test_previous_utc_morning_cannot_supply_volume_when_today_sources_fail(self):
+        self.capture_previous_morning()
+        self.provider.side_effect = lambda request, timeout: json_response({}, 500)
+        self.capture(Market.CN, CN_CAPTURE, append=True, scope="social")
+
+        result = report_market(Market.CN, self.runtime).summary
+        self.assert_missing_volume(result, "SNAPSHOT_MISSING")
+
+    def test_previous_utc_morning_cannot_supply_volume_when_today_batch_is_late(self):
+        self.capture_previous_morning()
+        self.capture(Market.CN, CN_CAPTURE + timedelta(minutes=1), append=True, scope="social")
+
+        result = report_market(Market.CN, self.runtime, cutoff_at=CN_CAPTURE).summary
+        self.assert_missing_volume(result, "SNAPSHOT_AFTER_CUTOFF")
+
+    def test_legacy_snapshot_uses_first_in_window_response_for_observed_zero_volume(self):
+        self.capture(Market.CN, CN_CAPTURE, append=True, scope="anchors")
+        window_start = CN_CAPTURE - timedelta(days=1)
+        capture_start = window_start - timedelta(seconds=2)
+        ticks = count()
+        env = {
+            "EMOTION_INDEX_RSS_CN_XUEQIU_URL": "https://feeds.invalid/first",
+            "EMOTION_INDEX_RSS_CN_XUEQIU_USER_URL": "https://feeds.invalid/second",
+        }
+
+        def empty_feed(request, timeout):
+            stream = io.BytesIO(b"<rss><channel></channel></rss>")
+            stream.code = 200
+            return stream
+
+        self.provider.side_effect = empty_feed
+        capture_market(Market.CN, self.runtime, env=env, scope="social",
+                       clock=lambda: capture_start + timedelta(seconds=next(ticks)))
+        result = report_market(Market.CN, self.runtime, cutoff_at=CN_CAPTURE).summary
+
+        xueqiu = result["audit"]["scoring"]["sources"]["xueqiu"]
+        self.assertEqual(xueqiu["first_usable_at"], window_start.isoformat())
+        self.assertEqual(result["post_count"], 0)
+        self.assertEqual(result["volume_flag"], "WARMUP")
+        recorded, = EmotionLedger(Market.CN, self.runtime).read_history(
+            before=DAY + timedelta(days=1), cutoff_at=NOW,
+        )
+        self.assertEqual(tuple(item.post_count for item in recorded.volume_observations()), (0,) * len(Sector))
+        self.deepseek.assert_not_called()
 
     def test_retries_finish_a_staged_report_without_rescoring(self):
         self.capture(Market.US, US_CAPTURE)

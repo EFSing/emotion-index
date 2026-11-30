@@ -69,7 +69,8 @@ def utc_date_span(start_day: date, end_day: date) -> tuple[date, ...]:
 
 def load_market_posts(
     raw_market: Path, market: Market, day: date, platforms: frozenset[str], sectors: MarketSectors,
-    *, days: tuple[date, ...] | None = None, cutoff_at: datetime | None = None,
+    *, days: tuple[date, ...] | None = None, window_start: datetime | None = None,
+    cutoff_at: datetime | None = None,
 ) -> tuple[tuple[SocialPost, ...], datetime | None, dict[str, dict[str, int | str]]]:
     posts = []
     latest = None
@@ -91,6 +92,8 @@ def load_market_posts(
                     counts["batches_invalid"] += 1
                     counts["invalid_responses"] += 1
                     continue
+                if window_start is not None and snapshot.fetched_at < window_start:
+                    continue
                 if snapshot.is_late_batch(cutoff_at):
                     counts["batches_late"] += 1
                     continue
@@ -103,7 +106,11 @@ def load_market_posts(
                     if latest is None or observed_at > latest:
                         latest = observed_at
                     if platform != "apewisdom":
-                        _collect_posts(posts, counts, platform, market, response, tracked_symbols)
+                        in_window = (
+                            (window_start is None or window_start <= response.fetched_at)
+                            and (cutoff_at is None or response.fetched_at <= cutoff_at)
+                        )
+                        _collect_posts(posts, counts, platform, market, response, tracked_symbols, in_window)
         if counts["batches_loaded"]:
             counts["status"] = "AGGREGATE_ONLY" if platform == "apewisdom" else "VERIFIED"
         elif counts["batches_invalid"]:
@@ -117,7 +124,7 @@ def load_market_posts(
 
 def _collect_posts(
     posts: list[SocialPost], counts: dict[str, int | str], platform: str, market: Market,
-    response: Response, tracked_symbols: frozenset[str],
+    response: Response, tracked_symbols: frozenset[str], in_window: bool,
 ) -> None:
     try:
         parsed, rejected = _parse(platform, market, response, tracked_symbols)
@@ -126,7 +133,7 @@ def _collect_posts(
         return
     counts["parsed_posts"] += len(parsed)
     counts["invalid_rows"] += rejected
-    if parsed or not rejected:
+    if in_window and (parsed or not rejected):
         observed_at = response.fetched_at.isoformat()
         counts["first_usable_at"] = min(counts.get("first_usable_at", observed_at), observed_at)
     posts.extend(parsed)

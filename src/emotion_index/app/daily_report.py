@@ -56,7 +56,7 @@ def _build_summary(
     observations = tuple(observation for entry in history for observation in entry.volume_observations())
     scoring_audit = scored.document["audit"]
     volume_observed = any(
-        parse_utc_timestamp(source["first_usable_at"], "first_usable_at") <= cutoff_at
+        scored.audit.window.window_start <= parse_utc_timestamp(source["first_usable_at"], "first_usable_at") <= cutoff_at
         for source in scoring_audit["sources"].values() if "first_usable_at" in source
     )
     text = aggregate_market_text(scored.audit, scored.sentiments, scored.weights)

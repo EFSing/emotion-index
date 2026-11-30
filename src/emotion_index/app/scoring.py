@@ -197,7 +197,8 @@ def collect_market_scores(
     )
     load_days = utc_date_span(window_start.astimezone(timezone.utc).date(), cutoff_at.astimezone(timezone.utc).date())
     posts, _, sources = load_market_posts(
-        raw_market, market, day, weights.platforms, sectors, days=load_days, cutoff_at=cutoff_at,
+        raw_market, market, day, weights.platforms, sectors,
+        days=load_days, window_start=window_start, cutoff_at=cutoff_at,
     )
     unique_posts = _deduplicate(posts)
     audit = select_market_posts(window, tuple(route_market_post(post, sectors) for post in unique_posts), weights)
