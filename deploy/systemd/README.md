@@ -30,7 +30,18 @@
 | `EMOTION_INDEX_SMTP_HOST`、`EMOTION_INDEX_SMTP_FROM`、`EMOTION_INDEX_SMTP_TO` | SMTP 主机、发件邮箱、逗号分隔的收件邮箱。留空 HOST 可关闭邮件 |
 | `EMOTION_INDEX_SMTP_TLS`、`EMOTION_INDEX_SMTP_PORT`、`EMOTION_INDEX_SMTP_USER`、`EMOTION_INDEX_SMTP_PASSWORD` | 默认 `starttls` / 587，支持 `ssl` / 465。启用认证时同时设置用户名和密码 |
 | `EMOTION_INDEX_BARK_KEY`、`EMOTION_INDEX_BARK_URL` | Bark 设备密钥及可选 HTTPS 服务地址，默认 `https://api.day.app`。留空设备密钥可关闭 Bark |
-| `EMOTION_INDEX_RCLONE_REMOTE` | rclone 远端名，默认 `gdrive`。用 rclone 的环境远端配置注入凭证，例如 `RCLONE_CONFIG_GDRIVE_TYPE=drive` 与 `RCLONE_CONFIG_GDRIVE_TOKEN` |
+| `EMOTION_INDEX_RCLONE_REMOTE` | rclone 远端名，默认 `gdrive` |
+| `RCLONE_CONFIG` | rclone 配置文件路径。Google Drive 使用 OAuth 时设为 `/var/lib/emotion-index/rclone/rclone.conf`，供服务读取并回写刷新的 Token |
+
+Google Drive 使用 OAuth 时，把已授权的 `rclone.conf` 安装到专用状态目录。rclone 会在同一目录创建临时文件，再原子替换配置，因此服务账号需要目录写入权限。`/etc/emotion-index/` 继续由 root 管理。
+
+```sh
+sudo install -d -o root -g emotion-index -m 0750 /var/lib/emotion-index
+sudo install -d -o emotion-index -g emotion-index -m 0700 /var/lib/emotion-index/rclone
+sudo install -o emotion-index -g emotion-index -m 0600 /path/to/authorized/rclone.conf /var/lib/emotion-index/rclone/rclone.conf
+```
+
+在环境文件设置 `RCLONE_CONFIG=/var/lib/emotion-index/rclone/rclone.conf`。从 `RCLONE_CONFIG_GDRIVE_TOKEN` 迁移时，配置好文件后移除该环境变量，使 rclone 从文件读取并持久化 OAuth Token。迁移已有 VPS 时，在计划任务空闲时执行，并使用同一把 `scheduled.lock` 防止同步期间更换配置。
 
 从仓库根目录执行以下安装命令。
 
@@ -45,6 +56,8 @@ systemctl list-timers 'emotion-index-*'
 ```
 
 查看运行日志可用 `journalctl -u emotion-index-cn-report -u emotion-index-us-daily`。当天采集缺失时，计划出报会报错并保留已有日报。手工补报使用 `emotion-index report --market CN --capture-date YYYY-MM-DD`。对接交付前，可带上 `--sync --dry-run` 查看归档计划。该模式仍生成本地日报，并跳过通知、远端写入和本地清理。
+
+如果 VPS 将 RSSHub 部署为 `StopWhenUnneeded=yes` 的按需服务，最后一个采集任务结束后，RSSHub 应回到 `inactive (dead)` 且 `Result=success`。当前 VPS 通过 `30-graceful-stop.conf` 让容器内的 Node 直接接收 `SIGTERM`，由 `/usr/local/libexec/emotion-index-rsshub-entrypoint.mjs` 关闭 HTTP 服务后退出。升级固定镜像时，复验 `/healthz`、实际 RSS 路由和容器退出码 `0`。
 
 ## 日报契约与归档
 
