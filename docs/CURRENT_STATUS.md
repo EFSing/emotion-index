@@ -46,9 +46,15 @@
   - `2026-11-29` 实盘验收暴露单日单次冻结丢盘中流、无翻页/覆盖面窄、ApeWisdom 占权却被跳过、板块预路由仅认代码、Top-100 无板块保底（防御红利板块 US 0 条 / CN 1 条）及缺少研究导出与历史探索样本等问题。
   - 已完成 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 定稿（Phase 0 收口 + PR-5 ～ PR-8）。
 
+## V2.1 PR-6：免费公开数据源与有界分页（已合入 `main`）
+
+- [源配置](../configs/feeds.json) 支持分别配置双市场来源、RSSHub 默认路由及原有环境变量的多 URL 覆盖。美股接入标准财经 RSS 和 Finnhub 免费新闻，A 股接入华尔街见闻、新浪财经和东方财富 7×24 快讯。
+- StockTwits 和 Bluesky 有界翻页，发生限流时保留成功页。StockTwits 原生多空标签随帖回放。ApeWisdom 汇总最多三页，以 `audit.apewisdom_heat` 输出独立热度，并已从[文本权重](../configs/weights.json)移出。
+- 离线验收覆盖分页限流、新源解析、时点回放和双市场日报。公开端点抽查时，MarketWatch MarketPulse 的最新条目为 2025 年 7 月 3 日。工作日实盘验收仍安排在 PR-8 完成后。
+
 ## 当前所处阶段与待推进事项
 
-- **当前状态**：`V2_1_PR_5_MERGED`。PR-5 已合并 `main`，包含盘中追加批次、旧快照兼容、跨 UTC 日回放与双市场定时模板。
+- 当前阶段为 `V2_1_PR_6_MERGED`。
 - **下一步**：
-  1. 从最新 `main` 按 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 依次实施并验收 **PR-6 → PR-7 → PR-8**。
+  1. 从最新 `main` 按 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 依次实施并验收 **PR-7 → PR-8**。
   2. 完成后执行工作日实盘干跑验收并启用更新后的 VPS 盘中与收盘 systemd 定时任务。
