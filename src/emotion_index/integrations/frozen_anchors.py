@@ -51,6 +51,12 @@ def tencent_bars(document: dict, symbol: str) -> tuple[DailyBar, ...]:
     )
 
 
+def _market_series(symbol: str, observed_at: datetime, bars: tuple[DailyBar, ...]) -> MarketSeries:
+    # Provider revisions for a session can appear more than once in the same response.
+    by_day = {bar.trading_date: bar for bar in bars}
+    return MarketSeries(symbol, observed_at, tuple(by_day[day] for day in sorted(by_day)))
+
+
 def load_market_anchors(
     raw_market: Path, market: Market, day: date, cutoff_at: datetime | None,
 ) -> tuple[tuple[MarketSeries, ...], MarketAnchor | None, datetime | None, dict]:
@@ -109,9 +115,10 @@ def load_market_anchors(
             elif market is Market.US and provider == "yahoo" and symbol in US_SYMBOLS:
                 series[symbol] = MarketSeries(symbol, response.fetched_at, yahoo_bars(json.loads(response.body)))
             elif market is Market.US and provider == "cboe" and symbol == "^VIX":
-                cboe_vix = MarketSeries(symbol, response.fetched_at, cboe_vix_bars(response.body))
+                cboe_vix = _market_series(symbol, response.fetched_at, cboe_vix_bars(response.body))
             elif market is Market.CN and provider == "tencent" and symbol in CN_SYMBOLS:
-                series[symbol] = MarketSeries(symbol, response.fetched_at, tencent_bars(json.loads(response.body), symbol))
+                series[symbol] = _market_series(symbol, response.fetched_at,
+                                                tencent_bars(json.loads(response.body), symbol))
         except (OSError, *INVALID_DATA):
             diagnostics["invalid_responses"] += 1
 

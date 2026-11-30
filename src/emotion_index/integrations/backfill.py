@@ -191,4 +191,12 @@ def collect_history(
     unique = {}
     for post in sorted(posts, key=lambda item: (item.available_at, item.platform, item.post_id)):
         unique.setdefault((post.platform, post.post_id), post)
+    for table, key in (
+        ("market_anchors", ("market", "trading_date", "source", "symbol")),
+        ("gdelt_tone", ("market", "period_at", "series")),
+    ):
+        # Keep the latest response and use the last row for duplicate keys within that response.
+        ordered = sorted(rows[table], key=lambda row: datetime.fromisoformat(row["fetched_at"]))
+        by_key = {tuple(row[field] for field in key): row for row in ordered}
+        rows[table] = list(by_key.values())
     return HistoricalInputs(tuple(unique.values()), rows)

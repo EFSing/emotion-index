@@ -69,7 +69,9 @@ def _live_rows(
         posts, _, _ = load_market_posts(
             raw_market, market, day, weights.platforms, sectors, days=load_days, window_start=start, cutoff_at=cutoff,
         )
-        eligible = _deduplicate(tuple(post for post in posts if start <= post.available_at <= cutoff))
+        eligible = (
+            post for post in _deduplicate(posts) if start <= post.published_at <= post.available_at <= cutoff
+        )
         for post in eligible:
             key = content_hash(post.platform, normalize_text(post.text))
             if key not in scored_keys:
@@ -94,15 +96,16 @@ def _live_rows(
 
         series, _, _, diagnostics = load_market_anchors(raw_market, market, day, cutoff)
         for item in series:
+            bar = next((bar for bar in reversed(item.bars) if bar.trading_date == day), None)
+            if bar is None:
+                continue
             source = "tencent" if market is Market.CN else "yahoo"
             if item.symbol == "^VIX":
                 source = diagnostics.get("vix_source", source)
-            for bar in item.bars:
-                if bar.trading_date == day:
-                    yield "market_anchors", {
-                        **fields, "symbol": item.symbol, "source": source, "close": bar.close, "volume": bar.volume,
-                        "available_at": item.available_at.isoformat(),
-                    }
+            yield "market_anchors", {
+                **fields, "symbol": item.symbol, "source": source, "close": bar.close, "volume": bar.volume,
+                "available_at": item.available_at.isoformat(),
+            }
         heat = load_apewisdom_heat(raw_market, load_days, cutoff, sectors, window_start=start)
         for ticker in heat["tickers"][:300]:
             yield "apewisdom_heat", {**fields, **ticker}

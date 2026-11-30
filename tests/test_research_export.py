@@ -37,13 +37,13 @@ class ResearchExportTests(unittest.TestCase):
             "emotion_index.integrations.deepseek_client.urlopen", side_effect=AssertionError("Unexpected paid request"),
         ))
 
-    def freeze(self, platform, source, stamp, payload, *, legacy=False, provenance=None):
+    def freeze(self, platform, source, stamp, payload, *, legacy=False, provenance=None, market=Market.US):
         day = stamp.date().isoformat()
         clock = stamp.isoformat()
-        parent = self.runtime / "data/raw/US" / platform
-        body = json.dumps(payload).encode()
+        parent = self.runtime / "data/raw" / market.value / platform
+        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         response = _encode_response(Response(source, body=body, fetched_at=stamp, http_status=200))
-        document = {"schema_version": 1, "market": "US", "platform": platform, "capture_date": day,
+        document = {"schema_version": 1, "market": market.value, "platform": platform, "capture_date": day,
                     "fetched_at": clock, "available_at": clock, "responses": [response]}
         path = parent / f"{day}.json"
         if not legacy:
@@ -62,12 +62,16 @@ class ResearchExportTests(unittest.TestCase):
 
     def test_all_tables_include_unscored_posts_and_refresh_without_writing_live_inputs(self):
         first = self.post("scored", "Bullish on $SMH", 100)
+        first["created_at"] = (CUTOFF - timedelta(days=1)).isoformat()
         unscored = self.post("unscored", "Broad market looks good", 1)
         unscored["symbols"] = [{"symbol": "SPY"}]
+        stale = self.post("stale", "Last year's market news", 1)
+        stale["created_at"] = (CUTOFF - timedelta(days=1, seconds=1)).isoformat()
         self.freeze("stocktwits", "SMH", CUTOFF - timedelta(hours=21),
-                    {"messages": [first, unscored]}, legacy=True)
+                    {"messages": [first, unscored, stale]}, legacy=True)
         self.freeze("stocktwits", "SMH", CUTOFF - timedelta(minutes=10),
-                    {"messages": [self.post("scored", "Edited after first capture", 200)]})
+                    {"messages": [self.post("scored", "Edited after first capture", 200),
+                                  self.post("stale", "Edited to look current", 1)]})
         self.freeze("stocktwits", "SMH", CUTOFF + timedelta(minutes=10),
                     {"messages": [self.post("late", "Late capture", 500)]})
         self.freeze("stocktwits", "SMH", CUTOFF - timedelta(minutes=5),
@@ -87,13 +91,14 @@ class ResearchExportTests(unittest.TestCase):
                 "polarity": 0.9, "confidence": 0.8, "is_sarcasm": True, "reason_short": "Synthetic model reason.",
                 "emotion_state": "OPTIMISTIC", "sector": "TECH_GROWTH",
             })
-            cache.store({key: score, "unrelated-cache-key": score})
+            cache.store({key: score, content_hash("stocktwits", stale["body"]): score, "unrelated-cache-key": score})
             with cache.connection:
                 cache.connection.execute(
                     "INSERT INTO llm_scores SELECT content_hash, prompt_version, 'deepseek-chat', score_json "
                     "FROM llm_scores WHERE content_hash=?", (key,),
                 )
         report = report_market(Market.US, self.runtime, capture_date=DAY, cutoff_at=CUTOFF, daily_limit=1)
+        self.assertEqual(report.summary["audit"]["scoring"]["out_of_window_count"], 1)
         live_files = {
             path: (path.read_bytes(), path.stat().st_mtime_ns)
             for root in ("data", "cache", "artifacts/daily")
@@ -117,8 +122,8 @@ class ResearchExportTests(unittest.TestCase):
                            for model in ("deepseek-chat", "deepseek-flash")])
             self.assertEqual(connection.execute("SELECT count(*) FROM daily_summary").fetchone(), (5,))
             self.assertEqual(connection.execute(
-                "SELECT text_emotion_index FROM daily_summary WHERE sector='BROAD_MARKET'",
-            ).fetchone(), (report.summary["text_emotion_index"],))
+                "SELECT text_emotion_index, post_count FROM daily_summary WHERE sector='BROAD_MARKET'",
+            ).fetchone(), (report.summary["text_emotion_index"], len(posts)))
             self.assertEqual(connection.execute("SELECT close, volume FROM market_anchors").fetchall(), [(612.5, 2000)])
             self.assertEqual(connection.execute(
                 "SELECT rank, mentions_change_24h, sector FROM apewisdom_heat",
@@ -142,7 +147,10 @@ class ResearchExportTests(unittest.TestCase):
         self.assertFalse(list(self.runtime.rglob("*.sqlite-journal")))
 
     def test_empty_date_range_does_not_create_live_cache_and_refresh_removes_stale_rows(self):
-        self.freeze("stocktwits", "SPY", CUTOFF, {"messages": [self.post("one", "Bullish on $SPY", 1)]})
+        current = self.post("one", "Bullish on $SPY", 1)
+        current["created_at"] = CUTOFF.isoformat()
+        stale = self.post("stale", "Yesterday's market news", 1)
+        self.freeze("stocktwits", "SPY", CUTOFF, {"messages": [current, stale]})
         database, = export_research(Market.US, self.runtime)
         with closing(sqlite3.connect(database)) as connection:
             self.assertEqual(connection.execute("SELECT post_id FROM posts").fetchall(), [("one",)])
@@ -151,6 +159,22 @@ class ResearchExportTests(unittest.TestCase):
         with closing(sqlite3.connect(database)) as connection:
             self.assertTrue(all(not connection.execute(f"SELECT * FROM {table}").fetchall() for table in TABLES))
         self.assertFalse(self.cache_path.exists())
+
+    def test_export_keeps_last_duplicate_cboe_and_tencent_bar_for_the_day(self):
+        self.freeze("us_anchor", "cboe:^VIX", CUTOFF, (
+            b"DATE,OPEN,HIGH,LOW,CLOSE\n11/27/2026,11,12,11,11\n11/27/2026,11,12,11,12\n"
+        ))
+        self.freeze("cn_anchor", "tencent:sh000300", CUTOFF, {"code": 0, "data": {"sh000300": {"day": [
+            [str(DAY), "1", "2", "3", "1", "50"],
+            [str(DAY), "1", "3", "4", "1", "60"],
+        ]}}}, market=Market.CN)
+        for market, expected in ((Market.US, ("^VIX", "cboe", 12, None)),
+                                 (Market.CN, ("sh000300", "tencent", 3, 60))):
+            with self.subTest(market=market):
+                database, = export_research(market, self.runtime)
+                with closing(sqlite3.connect(database)) as connection:
+                    rows = connection.execute("SELECT symbol, source, close, volume FROM market_anchors").fetchall()
+                self.assertEqual(rows, [expected])
 
     def test_cli_arguments_and_research_rclone_sidecar_filter(self):
         with patch("emotion_index.app.cli.export_research", return_value=(Path("fixture.jsonl"),)) as export:

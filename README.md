@@ -135,7 +135,7 @@ export PYTHONDONTWRITEBYTECODE=1
 | `market_anchors` | 截止时刻可见的当日宽基和风格标的收盘价、可用成交量与观测时刻 |
 | `apewisdom_heat` | 独立的美股 Reddit Top 300 提及热度、24 小时变化、排名和板块 |
 
-有日报时采用其观察窗口和截止时刻，否则采用 UTC 采集日窗口，今天的窗口截止于运行时刻。所有表强制 `POINT_IN_TIME_VERIFIED`。`was_llm_scored` 表示导出时已有同内容的实盘缓存分数。缓存缺少打分时间戳，回放时以 `posts` 的 `published_at`、`available_at` 和 `cutoff_at` 校验原文点时资格，并以 `daily_summary` 获取已冻结的原始日报结果。
+有日报时采用其观察窗口和截止时刻，否则采用 UTC 采集日窗口，今天的窗口截止于运行时刻。同帖保留最早可见的快照，并按 `window_start <= published_at <= available_at <= cutoff_at` 筛选。所有表强制 `POINT_IN_TIME_VERIFIED`。`was_llm_scored` 表示导出时已有同内容的实盘缓存分数。缓存缺少打分时间戳，历史日报结果以已冻结的 `daily_summary` 为准。
 
 ## 6. 回溯探索样本
 

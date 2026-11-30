@@ -70,13 +70,16 @@ class BackfillTests(unittest.TestCase):
                 "quote": [{"close": [125.25], "volume": [5000]}],
             }}]}}
         elif url.hostname == "cdn-api.cboe.com":
-            body = b"DATE,OPEN,HIGH,LOW,CLOSE\n11/27/2026,11,12,11,12\n"
+            body = b"DATE,OPEN,HIGH,LOW,CLOSE\n11/27/2026,11,12,11,11\n11/27/2026,11,12,11,12\n"
         elif url.hostname == "web.ifzq.gtimg.cn":
             symbol = query["param"][0].split(",")[0]
-            body = {"code": 0, "data": {symbol: {"qfqday": [[str(DAY), "1", "3", "4", "1", "600"]]}}}
+            body = {"code": 0, "data": {symbol: {"qfqday": [
+                [str(DAY), "1", "2", "4", "1", "500"], [str(DAY), "1", "3", "4", "1", "600"],
+            ]}}}
         elif url.hostname == "api.gdeltproject.org":
             if query["mode"] == ["timelinetone"]:
                 body = {"timeline": [{"series": "Average Tone", "data": [
+                    {"date": "20261127141500", "value": -3.1},
                     {"date": "20261127T141500Z", "value": -2.6},
                 ]}]}
             else:
@@ -144,8 +147,8 @@ class BackfillTests(unittest.TestCase):
             ).fetchone(), (125.25, 5000))
             self.assertEqual(connection.execute(
                 "SELECT close FROM market_anchors WHERE source='cboe' AND symbol='^VIX'",
-            ).fetchone(), (12,))
-            self.assertEqual(connection.execute("SELECT tone FROM gdelt_tone").fetchone(), (-2.6,))
+            ).fetchall(), [(12,)])
+            self.assertEqual(connection.execute("SELECT tone FROM gdelt_tone").fetchall(), [(-2.6,)])
             self.assertEqual(connection.execute(
                 "SELECT DISTINCT reason FROM source_status WHERE http_status=429",
             ).fetchall(), [("RATE_LIMITED",)])
@@ -160,6 +163,9 @@ class BackfillTests(unittest.TestCase):
         lines = [json.loads(line) for line in jsonl.read_text(encoding="utf-8").splitlines()]
         self.assertTrue(all(row["provenance"] == "POST_HOC_UNVERIFIED" and row["point_in_time_verified"] == 0
                             for row in lines))
+        self.assertEqual([row["close"] for row in lines if row["table"] == "market_anchors" and row["source"] == "cboe"],
+                         [12])
+        self.assertEqual([row["tone"] for row in lines if row["table"] == "gdelt_tone"], [-2.6])
         self.assertTrue(any("period1" in query and "period2" in query for _, query in self.seen_urls))
         self.assertTrue(any(query.get("cursor") == ["next"] for _, query in self.seen_urls))
         self.assertFalse(self.quota_path.exists())
@@ -175,8 +181,9 @@ class BackfillTests(unittest.TestCase):
     def test_cn_uses_tencent_and_none_mode_keeps_discussion(self):
         database, _ = backfill_history(Market.CN, self.runtime, start=DAY, end=DAY, score_mode="none")
         with closing(sqlite3.connect(database)) as connection:
-            self.assertEqual(connection.execute("SELECT DISTINCT source, volume FROM market_anchors").fetchall(),
-                             [("tencent", 600)])
+            self.assertEqual(connection.execute("SELECT DISTINCT source, close, volume FROM market_anchors").fetchall(),
+                             [("tencent", 3, 600)])
+            self.assertEqual(connection.execute("SELECT count(*) FROM market_anchors").fetchone(), (7,))
             self.assertEqual(connection.execute("SELECT DISTINCT scoring_mode, polarity FROM posts").fetchall(),
                              [("NONE", None)])
         hosts = {host for host, _ in self.seen_urls}
