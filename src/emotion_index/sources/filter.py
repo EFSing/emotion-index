@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from emotion_index.domain.market import (
     Market,
     MarketPost,
@@ -60,12 +62,24 @@ def filter_point_in_time_posts(
 
 
 def route_market_post(post: SocialPost, sectors: MarketSectors) -> MarketPost:
-    """Assign one style when the symbols match a single non-broad sector."""
+    """Prefer a unique exact symbol match, then try the configured style keywords."""
     symbols = {ticker.strip().upper() for ticker in post.tickers}
     matches = {
         sector for symbol, sector in sectors.by_symbol
-        if symbol in symbols and sector != Sector.BROAD_MARKET
+        if symbol in symbols and sector is not Sector.BROAD_MARKET
     }
+    if len(matches) != 1:
+        text = post.text.casefold()
+        matches = set()
+        for keyword, sector in sectors.by_keyword:
+            if keyword.isascii():
+                matched = re.search(rf"(?a:\b{re.escape(keyword)}\b)", text) is not None
+            else:
+                matched = keyword in text
+            if matched:
+                matches.add(sector)
+                if len(matches) > 1:
+                    break
     sector = matches.pop() if len(matches) == 1 else Sector.BROAD_MARKET
     return MarketPost(post, sectors.market, sector)
 

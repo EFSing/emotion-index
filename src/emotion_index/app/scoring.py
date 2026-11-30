@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from emotion_index.domain.market import Market, MarketPost, MarketSourceAudit, MarketWeights, PostSentiment
+from emotion_index.domain.market import Market, MarketPost, MarketSourceAudit, MarketWeights, PostSentiment, Sector
 from emotion_index.domain.models import ObservationWindow, SocialPost
 from emotion_index.integrations.capture import utc_now
 from emotion_index.integrations.deepseek_client import (
-    MAX_BATCH_SIZE, MIN_BATCH_SIZE, MODEL_NAME, PROMPT_VERSION, DeepSeekClient,
-    DeepSeekScore, DeepSeekUnavailable,
+    DEFAULT_DAILY_LIMIT, MAX_BATCH_SIZE, MIN_BATCH_SIZE, MODEL_NAME, PROMPT_VERSION, DeepSeekClient,
+    DeepSeekScore, DeepSeekUnavailable, configured_daily_limit,
 )
 from emotion_index.integrations.frozen_posts import (
     latest_capture_date, load_apewisdom_heat, load_market_config, load_market_posts, utc_date_span,
@@ -24,9 +25,9 @@ from emotion_index.sentiment.bilingual_lexicon import score_post
 from emotion_index.sentiment.scorer import post_engagement_weight
 from emotion_index.sources.filter import route_market_post, select_market_posts
 
-DEFAULT_DAILY_LIMIT = 100
 DEEPSEEK_MODE = "DEEPSEEK"
 QUOTA_UNAVAILABLE = "DEEPSEEK_DAILY_QUOTA_EXHAUSTED_OR_ALREADY_SUBMITTED"
+SECTOR_SLOTS_AT_DEFAULT_LIMIT = 20
 
 
 def _rank_key(item: MarketPost) -> tuple[float, float, str, str]:
@@ -49,11 +50,13 @@ def _active_platform_weights(platforms: set[str], weights: MarketWeights) -> dic
     return effective
 
 
-def _select_top_posts(
-    posts: tuple[MarketPost, ...], weights: MarketWeights, daily_limit: int,
+def _select_by_platform(
+    posts: tuple[MarketPost, ...], weights: MarketWeights, limit: int,
 ) -> tuple[MarketPost, ...]:
-    """Allocate daily_limit across active platforms by effective weight so zero-engagement RSS feeds are not starved."""
-    if len(posts) <= daily_limit:
+    """Allocate slots by largest remainder, redistributing any unavailable slots."""
+    if not limit:
+        return ()
+    if len(posts) <= limit:
         return tuple(sorted(posts, key=_rank_key))
 
     groups: dict[str, list[MarketPost]] = {}
@@ -62,39 +65,61 @@ def _select_top_posts(
     for items in groups.values():
         items.sort(key=_rank_key)
 
-    effective = _active_platform_weights(set(groups), weights)
+    active = _active_platform_weights(set(groups), weights)
     quotas = {platform: 0 for platform in groups}
-    active = set(groups)
-    remaining = daily_limit
-    while remaining > 0 and active:
-        total_weight = sum(effective[platform] for platform in active)
-        exact = {platform: remaining * (effective[platform] / total_weight) for platform in active}
-        allocated = 0
-        for platform in list(active):
-            capacity = len(groups[platform]) - quotas[platform]
-            take = min(capacity, int(exact[platform]))
-            quotas[platform] += take
-            allocated += take
-            if quotas[platform] == len(groups[platform]):
-                active.remove(platform)
-        remaining -= allocated
-        if remaining > 0 and allocated == 0:
-            order = sorted(
-                active,
-                key=lambda platform: (
-                    -(exact[platform] - int(exact[platform])),
-                    -effective[platform],
-                    _rank_key(groups[platform][quotas[platform]]),
-                ),
-            )
-            for platform in order[:remaining]:
-                quotas[platform] += 1
-                remaining -= 1
-                if quotas[platform] == len(groups[platform]):
-                    active.remove(platform)
+    remaining = limit
+    while remaining:
+        total_weight = sum(active.values())
+        exact = {platform: remaining * weight / total_weight for platform, weight in active.items()}
+        saturated = [platform for platform in active if len(groups[platform]) <= exact[platform]]
+        if saturated:
+            for platform in saturated:
+                quotas[platform] = len(groups[platform])
+                remaining -= quotas[platform]
+                del active[platform]
+            continue
+
+        for platform in active:
+            quotas[platform] = int(exact[platform])
+        order = sorted(
+            active,
+            key=lambda platform: (
+                -(exact[platform] - quotas[platform]),
+                -active[platform],
+                _rank_key(groups[platform][quotas[platform]]),
+            ),
+        )
+        for platform in order[:remaining - sum(quotas[platform] for platform in active)]:
+            quotas[platform] += 1
+        break
 
     chosen = [item for platform, count in quotas.items() for item in groups[platform][:count]]
     return tuple(sorted(chosen, key=_rank_key))
+
+
+def _select_top_posts(
+    posts: tuple[MarketPost, ...], weights: MarketWeights, daily_limit: int,
+) -> tuple[MarketPost, ...]:
+    if len(posts) <= daily_limit:
+        return tuple(sorted(posts, key=_rank_key))
+
+    by_sector: dict[Sector, list[MarketPost]] = {}
+    for item in posts:
+        if item.sector is not Sector.BROAD_MARKET:
+            by_sector.setdefault(item.sector, []).append(item)
+
+    sector_slots = max(1, daily_limit * SECTOR_SLOTS_AT_DEFAULT_LIMIT // DEFAULT_DAILY_LIMIT)
+    reserved = []
+    # With fewer slots than active styles, give the scarcest styles priority.
+    for _, items in sorted(by_sector.items(), key=lambda group: (len(group[1]), group[0].value)):
+        count = min(sector_slots, daily_limit - len(reserved))
+        if not count:
+            break
+        reserved.extend(_select_by_platform(tuple(items), weights, count))
+
+    reserved_set = set(reserved)
+    remaining = tuple(item for item in posts if item not in reserved_set)
+    return (*reserved, *_select_by_platform(remaining, weights, daily_limit - len(reserved)))
 
 
 def _deduplicate(posts: tuple[SocialPost, ...]) -> tuple[SocialPost, ...]:
@@ -117,7 +142,7 @@ def _batch_sizes(count: int) -> Iterator[int]:
 def _deepseek_scores(
     cache: ScoreCache, client: DeepSeekClient, market: Market, requests: dict[str, tuple[str, str]],
     daily_limit: int, allow_peak: bool,
-) -> tuple[dict[str, DeepSeekScore], frozenset[str], int, str | None]:
+) -> tuple[dict[str, DeepSeekScore], frozenset[str], int, str | None, frozenset[str]]:
     scores = {}
     for key in requests:
         score = cache.get(key)
@@ -126,7 +151,7 @@ def _deepseek_scores(
     cache_hits = set(scores)
     misses = tuple(key for key in requests if key not in scores)
     if not misses:
-        return scores, frozenset(cache_hits), 0, None
+        return scores, frozenset(cache_hits), 0, None, frozenset()
 
     offset = 0
     submitted = 0
@@ -155,9 +180,12 @@ def _deepseek_scores(
             if score is not None:
                 scores[key] = score
                 cache_hits.add(key)
+    quota_skipped = frozenset()
     if len(scores) < len(requests) and unavailable is None:
         unavailable = QUOTA_UNAVAILABLE
-    return scores, frozenset(cache_hits), submitted, unavailable
+        # Keep the fallback for prior attempts, but leave texts skipped by the cap unscored.
+        quota_skipped = frozenset(requests.keys() - scores.keys() - cache.submitted_keys(day))
+    return scores, frozenset(cache_hits), submitted, unavailable, quota_skipped
 
 
 @dataclass(frozen=True)
@@ -171,10 +199,12 @@ class ScoreRun:
 def collect_market_scores(
     market: Market, runtime: Path = Path(".runtime"), *, capture_date: date | None = None,
     cutoff_at: datetime | None = None, window_start: datetime | None = None,
-    daily_limit: int = DEFAULT_DAILY_LIMIT, allow_peak: bool = False,
+    daily_limit: int | None = None, allow_peak: bool = False,
     client: DeepSeekClient | None = None, latest_observation: datetime | None = None,
     session: str = "capture",
 ) -> ScoreRun:
+    if daily_limit is None:
+        daily_limit = configured_daily_limit()
     if type(daily_limit) is not int or daily_limit <= 0:
         raise ValueError("--daily-limit 必须为正整数。")
     weights, sectors = load_market_config(market)
@@ -202,41 +232,53 @@ def collect_market_scores(
     )
     unique_posts = _deduplicate(posts)
     audit = select_market_posts(window, tuple(route_market_post(post, sectors) for post in unique_posts), weights)
-    chosen = _select_top_posts(audit.eligible_posts, weights, daily_limit)
-    selected: list[tuple[MarketPost, str]] = []
-    requests: dict[str, tuple[str, str]] = {}
-    for item in chosen:
-        platform, text = item.post.platform, normalize_text(item.post.text)
-        key = content_hash(platform, text)
-        selected.append((item, key))
-        requests[key] = (platform, text)
+    groups: dict[str, list[MarketPost]] = {}
+    for item in audit.eligible_posts:
+        key = content_hash(item.post.platform, normalize_text(item.post.text))
+        groups.setdefault(key, []).append(item)
+    representative_keys = {
+        min(items, key=lambda item: (item.post.available_at, _rank_key(item))): key
+        for key, items in groups.items()
+    }
+    chosen = _select_top_posts(tuple(representative_keys), weights, daily_limit)
+    requests = {
+        representative_keys[item]: (item.post.platform, normalize_text(item.post.text))
+        for item in chosen
+    }
 
-    scores, cache_hits, submitted, unavailable = {}, frozenset(), 0, None
+    scores, cache_hits, submitted, unavailable, quota_skipped = {}, frozenset(), 0, None, frozenset()
     if requests:
         with ScoreCache(runtime / "cache" / "llm_scores.sqlite") as cache:
-            scores, cache_hits, submitted, unavailable = _deepseek_scores(
+            scores, cache_hits, submitted, unavailable, quota_skipped = _deepseek_scores(
                 cache, client or DeepSeekClient(), market, requests, daily_limit, allow_peak,
             )
     records = []
     sentiments = []
-    for item, key in selected:
+    for representative in chosen:
+        key = representative_keys[representative]
+        if key in quota_skipped:
+            continue
         score = scores.get(key)
-        sentiment = score.for_post(item) if score is not None else score_post(item)
-        sentiments.append(sentiment)
-        records.append({
-            "platform": item.post.platform, "post_id": item.post.post_id,
-            "published_at": item.post.published_at.isoformat(), "available_at": item.post.available_at.isoformat(),
-            "native_sentiment": item.post.native_sentiment,
-            "routed_sector": item.sector.value,
-            "scoring_mode": DEEPSEEK_MODE if score is not None else LEXICON_MODE,
-            "cache_hit": key in cache_hits, "polarity": sentiment.polarity,
-            "emotion_state": sentiment.emotion_state.value,
-            "sector": sentiment.sector.value if sentiment.sector is not None else None,
-            "is_sarcasm": sentiment.is_sarcasm, "confidence": sentiment.confidence,
-            "reason_short": sentiment.reason_short,
-        })
+        result = score.for_post(representative) if score is not None else score_post(representative)
+        for item in groups[key]:
+            sentiment = replace(result, market_post=item, sector=score.sector if score is not None else item.sector)
+            sentiments.append(sentiment)
+            records.append({
+                "platform": item.post.platform, "post_id": item.post.post_id,
+                "published_at": item.post.published_at.isoformat(), "available_at": item.post.available_at.isoformat(),
+                "native_sentiment": item.post.native_sentiment,
+                "routed_sector": item.sector.value,
+                "scoring_mode": DEEPSEEK_MODE if score is not None else LEXICON_MODE,
+                "cache_hit": key in cache_hits, "polarity": sentiment.polarity,
+                "emotion_state": sentiment.emotion_state.value,
+                "sector": sentiment.sector.value if sentiment.sector is not None else None,
+                "is_sarcasm": sentiment.is_sarcasm, "confidence": sentiment.confidence,
+                "reason_short": sentiment.reason_short,
+            })
     degraded = sum(record["scoring_mode"] == LEXICON_MODE for record in records)
     mode = LEXICON_MODE if degraded else DEEPSEEK_MODE if records else "NO_POSTS"
+    pre_routes = Counter(item.sector for item in audit.eligible_posts)
+    native_tags = Counter(item.post.native_sentiment for item in audit.eligible_posts)
     document = {
         "schema_version": 1, "market": market.value, "capture_date": day.isoformat(),
         "window_start": window.window_start.isoformat(), "cutoff_at": window.cutoff_at.isoformat(),
@@ -247,10 +289,13 @@ def collect_market_scores(
             "fallback_reason": unavailable, "daily_limit": daily_limit, "eligible_posts": len(audit.eligible_posts),
             "alert_flags": ["DEEPSEEK_FALLBACK"] if degraded and unavailable != QUOTA_UNAVAILABLE else [],
             "allow_peak": allow_peak,
-            "selected_posts": len(selected), "unselected_posts": len(audit.eligible_posts) - len(selected),
+            "selected_posts": len(records), "unselected_posts": len(audit.eligible_posts) - len(records),
             "cache_hits": sum(record["cache_hit"] for record in records), "submitted_texts": submitted,
             "degraded_posts": degraded, "late_unavailable_count": audit.late_unavailable_count,
             "out_of_window_count": audit.out_of_window_count, "duplicate_posts": len(posts) - len(unique_posts),
+            "sector_pre_routed_counts": {sector.value: pre_routes[sector] for sector in Sector},
+            "deduplicated_same_text_count": len(audit.eligible_posts) - len(groups),
+            "native_sentiment_counts": {tag: native_tags[tag] for tag in ("BULLISH", "BEARISH")},
             "sources": sources,
             "apewisdom_heat": load_apewisdom_heat(
                 raw_market, load_days, cutoff_at, sectors, window_start=window.window_start,
@@ -263,7 +308,7 @@ def collect_market_scores(
 def score_market(
     market: Market, runtime: Path = Path(".runtime"), *, capture_date: date | None = None,
     cutoff_at: datetime | None = None, window_start: datetime | None = None,
-    daily_limit: int = DEFAULT_DAILY_LIMIT, allow_peak: bool = False,
+    daily_limit: int | None = None, allow_peak: bool = False,
     client: DeepSeekClient | None = None,
 ) -> dict:
     return collect_market_scores(

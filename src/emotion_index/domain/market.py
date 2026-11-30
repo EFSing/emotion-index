@@ -91,18 +91,29 @@ class MarketWeights:
 class MarketSectors:
     market: Market
     by_symbol: tuple[tuple[str, Sector], ...]
+    by_keyword: tuple[tuple[str, Sector], ...] = ()
 
     @classmethod
-    def from_mapping(cls, market: Market, groups: Mapping[str, Sequence[str]]) -> MarketSectors:
+    def from_mapping(
+        cls, market: Market, groups: Mapping[str, Sequence[str]],
+        keywords: Mapping[str, Sequence[str]] | None = None,
+    ) -> MarketSectors:
         if set(groups) != {sector.value for sector in Sector}:
             raise ValueError("sector configuration must define all five sectors")
         if any(isinstance(symbols, str) for symbols in groups.values()):
             raise ValueError("each sector must use a sequence of symbols")
-        return cls(market, tuple(
+        by_symbol = tuple(
             (symbol.strip().upper(), sector)
             for sector in Sector
             for symbol in groups[sector.value]
-        ))
+        )
+        by_keyword = []
+        for name, terms in (keywords or {}).items():
+            sector = Sector(name)
+            if isinstance(terms, str) or any(not isinstance(term, str) for term in terms):
+                raise ValueError("each sector must use a sequence of text keywords")
+            by_keyword.extend((term.strip().casefold(), sector) for term in terms)
+        return cls(market, by_symbol, tuple(by_keyword))
 
     def __post_init__(self) -> None:
         if not isinstance(self.market, Market):
@@ -114,6 +125,11 @@ class MarketSectors:
             if not isinstance(sector, Sector):
                 raise ValueError(f"Invalid sector for {symbol}: {sector!r}")
             symbols.add(symbol)
+        for keyword, sector in self.by_keyword:
+            if not keyword or keyword != keyword.strip().casefold():
+                raise ValueError(f"Invalid sector keyword: {keyword!r}")
+            if not isinstance(sector, Sector) or sector is Sector.BROAD_MARKET:
+                raise ValueError(f"Invalid sector for keyword {keyword}: {sector!r}")
 
 
 @dataclass(frozen=True)

@@ -12,10 +12,11 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from emotion_index.app.cli import main
-from emotion_index.app.scoring import score_market
-from emotion_index.domain.market import Market
+from emotion_index.app.scoring import _select_top_posts, score_market
+from emotion_index.domain.market import Market, MarketPost, MarketWeights
+from emotion_index.domain.models import SocialPost
 from emotion_index.integrations.deepseek_client import (
-    MODEL_NAME, PROMPT_VERSION, DeepSeekClient, DeepSeekUnavailable, PeakHoursError,
+    MODEL_NAME, PROMPT_VERSION, DeepSeekClient, DeepSeekUnavailable, PeakHoursError, configured_daily_limit,
 )
 from emotion_index.integrations.frozen_posts import capture_dates
 from emotion_index.integrations.score_cache import ScoreCache
@@ -64,6 +65,7 @@ class ScoringTests(unittest.TestCase):
             "DEEPSEEK_API_KEY": "synthetic-deepseek-key",
             "EMOTION_INDEX_DEEPSEEK_HOLIDAYS": "",
         }))
+        self.credentials.pop("EMOTION_INDEX_DAILY_LIMIT", None)
         self.network = self.enterContext(patch(
             "emotion_index.integrations.deepseek_client.urlopen", side_effect=deepseek_stub,
         ))
@@ -158,13 +160,31 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(result["audit"]["unselected_posts"], 1)
         self.network.assert_called_once()
 
-    def test_top_100_batches_cache_and_persistent_daily_quota(self):
-        self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [self.bluesky(i) for i in range(105)]}))
+    def test_daily_limit_cli_overrides_environment_and_rejects_invalid_configuration(self):
+        self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [self.bluesky(i) for i in range(3)]}))
+
+        def cli_score(*options):
+            with patch("emotion_index.app.cli.score_market", side_effect=self.score), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["score", "--market", "US", *options]), 0)
+            return json.loads(output.getvalue())["audit"]
+
+        self.credentials["EMOTION_INDEX_DAILY_LIMIT"] = "2"
+        self.assertEqual(cli_score()["daily_limit"], 2)
+        self.assertEqual(cli_score("--daily-limit", "1")["daily_limit"], 1)
+        self.credentials["EMOTION_INDEX_DAILY_LIMIT"] = "invalid"
+        self.assertEqual(cli_score("--daily-limit", "1")["daily_limit"], 1)
+        for raw in ("0", "", "-1", "1.5", "invalid"):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "EMOTION_INDEX_DAILY_LIMIT"):
+                configured_daily_limit({"EMOTION_INDEX_DAILY_LIMIT": raw})
+
+    def test_top_300_batches_cache_and_persistent_daily_quota(self):
+        self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [self.bluesky(i) for i in range(305)]}))
         first = self.score()
-        self.assertEqual(first["audit"]["eligible_posts"], 105)
-        self.assertEqual(first["audit"]["selected_posts"], 100)
+        self.assertEqual(first["audit"]["daily_limit"], 300)
+        self.assertEqual(first["audit"]["eligible_posts"], 305)
+        self.assertEqual(first["audit"]["selected_posts"], 300)
         self.assertEqual(first["audit"]["unselected_posts"], 5)
-        self.assertEqual(first["audit"]["submitted_texts"], 100)
+        self.assertEqual(first["audit"]["submitted_texts"], 300)
         self.assertEqual(first["audit"]["cache_hits"], 0)
         batches = []
         for call in self.network.call_args_list:
@@ -175,23 +195,23 @@ class ScoringTests(unittest.TestCase):
             self.assertEqual(payload(request)["thinking"], {"type": "disabled"})
             self.assertEqual(payload(request)["response_format"], {"type": "json_object"})
             batches.append(input_posts(request))
-        self.assertEqual([len(batch) for batch in batches], [25] * 4)
+        self.assertEqual([len(batch) for batch in batches], [30] * 10)
         self.assertEqual([post["text"] for batch in batches for post in batch],
-                         [f"bullish $SMH {i}" for i in range(104, 4, -1)])
+                         [f"bullish $SMH {i}" for i in range(304, 4, -1)])
         first_row = first["scores"][0]
-        self.assertEqual(first_row["post_id"], "at://did:example/post/104")
+        self.assertEqual(first_row["post_id"], "at://did:example/post/304")
         for field, value in good_row(first_row["post_id"]).items():
             self.assertEqual(first_row[field], value)
         with ScoreCache(self.database) as cache:
             stored = set(cache.connection.execute("SELECT content_hash, prompt_version, model_name FROM llm_scores"))
-        key = hashlib.sha256(b"blueskybullish $SMH 104").hexdigest()
+        key = hashlib.sha256(b"blueskybullish $SMH 304").hexdigest()
         self.assertIn((key, PROMPT_VERSION, MODEL_NAME), stored)
 
         self.network.reset_mock()
         del self.credentials["DEEPSEEK_API_KEY"]
         second = self.score(now=CAPTURED)
         self.network.assert_not_called()
-        self.assertEqual(second["audit"]["cache_hits"], 100)
+        self.assertEqual(second["audit"]["cache_hits"], 300)
         self.assertEqual(second["audit"]["submitted_texts"], 0)
         self.assertEqual(second["scores"], [{**row, "cache_hit": True} for row in first["scores"]])
 
@@ -204,7 +224,9 @@ class ScoringTests(unittest.TestCase):
         exhausted = self.score(capture_date=previous_day)
         self.network.assert_not_called()
         self.assertEqual(exhausted["audit"]["submitted_texts"], 0)
-        self.assertEqual(exhausted["scoring_mode"], "DEGRADED_LEXICON")
+        self.assertEqual(exhausted["audit"]["degraded_posts"], 0)
+        self.assertEqual(exhausted["audit"]["unselected_posts"], 1)
+        self.assertEqual(exhausted["scores"], [])
         self.freeze("xhs", ("cn.json", CAPTURED, {"market": "CN", "posts": [
             {"post_id": "cn-1", "text": "A股利好", "published_at": CAPTURED.isoformat()},
         ]}), market=Market.CN)
@@ -212,20 +234,27 @@ class ScoringTests(unittest.TestCase):
         self.network.assert_called_once()
 
     def test_same_normalized_text_submits_only_once_and_cache_uses_each_post_id(self):
-        self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [
-            self.bluesky(1, "Café  bullish\n$SMH"),
-            self.bluesky(2, "Cafe\u0301 bullish $SMH"),
+        early = CAPTURED - timedelta(minutes=1)
+        self.freeze("bluesky", ("tech_growth", early, {"posts": [
+            self.bluesky(1, "Café  bullish\n$SMH", likes=10),
+            self.bluesky(2, "Cafe\u0301 bullish $SMH", likes=1),
+            self.bluesky(4, likes=15),
+            self.bluesky(5, likes=5),
         ]}))
-        first = self.score()
-        self.assertEqual(first["audit"]["submitted_texts"], 1)
+        self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [
+            self.bluesky(3, "Café bullish $SMH", likes=99),
+        ]}), append=True)
+        first = self.score(daily_limit=2)
+        self.assertEqual(first["audit"]["submitted_texts"], 2)
+        self.assertEqual(first["audit"]["deduplicated_same_text_count"], 2)
         request = self.network.call_args.args[0]
-        self.assertEqual(input_posts(request), [{"post_id": "0", "platform": "bluesky", "text": "Café bullish $SMH"}])
+        self.assertEqual([post["text"] for post in input_posts(request)], ["bullish $SMH 4", "Café bullish $SMH"])
         self.network.reset_mock()
-        second = self.score()
+        second = self.score(daily_limit=2)
         self.network.assert_not_called()
-        self.assertEqual(second["audit"]["cache_hits"], 2)
+        self.assertEqual(second["audit"]["cache_hits"], 4)
         self.assertEqual({row["post_id"] for row in second["scores"]},
-                         {"at://did:example/post/1", "at://did:example/post/2"})
+                         {f"at://did:example/post/{index}" for index in (1, 2, 3, 4)})
 
     def test_invalid_json_exhausts_two_retries_and_falls_back_bilingually(self):
         self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [
@@ -389,6 +418,7 @@ class ScoringTests(unittest.TestCase):
         })
         self.assertEqual(result["audit"]["duplicate_posts"], 1)
         self.assertEqual(result["audit"]["submitted_texts"], 1)
+        self.assertEqual(result["audit"]["native_sentiment_counts"], {"BULLISH": 1, "BEARISH": 1})
 
     def test_bluesky_market_terms_and_large_caps_are_retained(self):
         self.freeze("bluesky", ("feed:stock_market", CAPTURED, {"feed": [
@@ -535,6 +565,40 @@ class ScoringTests(unittest.TestCase):
             first, second = executor.map(reserve, (0, 4))
         self.assertEqual(len(first) + len(second), 10)
         self.assertFalse(set(first) & set(second))
+
+    def test_style_reservations_cover_weak_sectors_at_default_and_small_limits(self):
+        weak_styles = {
+            "CYCLICAL_FINANCE": "bank stocks", "DEFENSIVE_DIVIDEND": "公用事业", "HIGH_BETA_THEME": "small caps",
+        }
+        posts = [self.bluesky(index, likes=500) for index in range(330)]
+        for keyword in weak_styles.values():
+            posts.extend(self.bluesky(f"{keyword}-{index}", f"{keyword} {index}", likes=0) for index in range(25))
+        self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": posts}))
+
+        result = self.score()
+        self.assertEqual(result["audit"]["submitted_texts"], 300)
+        self.assertEqual(result["audit"]["sector_pre_routed_counts"], {
+            "BROAD_MARKET": 0, "TECH_GROWTH": 330, **dict.fromkeys(weak_styles, 25),
+        })
+        for style in weak_styles:
+            self.assertEqual(sum(row["routed_sector"] == style for row in result["scores"]), 20)
+        self.assertEqual(result["audit"]["unselected_posts"], 105)
+        self.assertEqual(result["audit"]["degraded_posts"], 0)
+
+        small = self.score(daily_limit=4)
+        self.assertCountEqual([row["routed_sector"] for row in small["scores"]], ["TECH_GROWTH", *weak_styles])
+        tiny = self.score(daily_limit=2)
+        self.assertEqual(len(tiny["scores"]), 2)
+        self.assertTrue(all(row["routed_sector"] in weak_styles for row in tiny["scores"]))
+
+    def test_platform_slots_use_the_original_fractional_remainders(self):
+        weights = MarketWeights.from_mapping(Market.US, {"alpha": 0.4, "beta": 0.3, "gamma": 0.3}, 0.3)
+        posts = tuple(
+            MarketPost(SocialPost(platform, str(index), "", CAPTURED, CAPTURED, (), "fixture", 0, 0, 0), Market.US)
+            for platform in weights.platforms - {"xhs"} for index in range(6)
+        )
+        selected = _select_top_posts(posts, weights, 6)
+        self.assertCountEqual([item.post.platform for item in selected], ["alpha", "beta", "gamma"] * 2)
 
     def test_top_limit_stratifies_across_active_platforms_so_rss_is_not_starved(self):
         # High-engagement Bluesky posts must not crowd out zero-engagement RSS feeds.

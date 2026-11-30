@@ -116,3 +116,5 @@ export PYTHONDONTWRITEBYTECODE=1
 ```
 
 `report` 读取冻结数据，复用 DeepSeek 缓存与词典降级，并在 `.runtime/artifacts/daily/` 发布中文 HTML 日报与只读摘要。用 `--capture-date` 指定历史采集日，用 `--cutoff-at` 指定回放截止时刻。定时出报、邮件、Bark、Google Drive 归档与 JSON 字段约定见 [VPS 部署说明](deploy/systemd/README.md)。
+
+`score` 和 `report` 默认每市场每天最多精选 300 条不同的同平台文本。可用 `EMOTION_INDEX_DAILY_LIMIT` 设置默认值，或用 `--daily-limit` 覆盖。同平台转载共享分数并保留各自的帖子 ID，`submitted_texts` 记录实际送审的文本数。

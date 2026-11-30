@@ -8,10 +8,11 @@ from datetime import date, datetime
 from pathlib import Path
 
 from emotion_index.app.daily_report import deliver_report, report_market
-from emotion_index.app.scoring import DEFAULT_DAILY_LIMIT, score_market
+from emotion_index.app.scoring import score_market
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import parse_utc_timestamp
 from emotion_index.integrations.capture import capture_market, scheduled_session_date
+from emotion_index.integrations.deepseek_client import DEFAULT_DAILY_LIMIT
 from emotion_index.integrations.storage import atomic_publish_html, load_snapshot_fixture
 from emotion_index.reporting.html_report import render_html_report
 from emotion_index.research.summary import build_research_projection
@@ -38,8 +39,8 @@ def run_smoke(fixture_path: Path, output_dir: Path) -> Path:
 
 def _scoring_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--allow-peak", action="store_true", help="Allow DeepSeek requests during peak hours")
-    parser.add_argument("--daily-limit", type=int, default=DEFAULT_DAILY_LIMIT,
-                        help="Maximum selected posts per day and market (default: %(default)s)")
+    parser.add_argument("--daily-limit", type=int,
+                        help=f"Maximum unique texts per day and market (EMOTION_INDEX_DAILY_LIMIT or {DEFAULT_DAILY_LIMIT})")
     parser.add_argument("--capture-date", type=date.fromisoformat,
                         help="UTC capture date (default: latest captured date for this market)")
     parser.add_argument("--cutoff-at", type=_timestamp,

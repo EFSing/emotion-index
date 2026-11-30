@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from emotion_index.app.scoring import DEFAULT_DAILY_LIMIT, collect_market_scores
+from emotion_index.app.scoring import collect_market_scores
 from emotion_index.domain.ledger import LedgerEntry
 from emotion_index.domain.market import Market, Sector, VolumeFlag
 from emotion_index.domain.models import parse_utc_timestamp
@@ -37,7 +37,7 @@ class DailyReport:
 
 def _build_summary(
     runtime: Path, market: Market, day: date, ledger: EmotionLedger,
-    cutoff_at: datetime | None, window_start: datetime | None, daily_limit: int, allow_peak: bool,
+    cutoff_at: datetime | None, window_start: datetime | None, daily_limit: int | None, allow_peak: bool,
 ) -> dict:
     now = utc_now()
     raw_market = runtime / "data" / "raw" / market.value
@@ -88,7 +88,7 @@ def _ledger_entry(summary: dict) -> LedgerEntry:
 def report_market(
     market: Market, runtime: Path = Path(".runtime"), *, capture_date: date | None = None,
     cutoff_at: datetime | None = None, window_start: datetime | None = None,
-    daily_limit: int = DEFAULT_DAILY_LIMIT, allow_peak: bool = False,
+    daily_limit: int | None = None, allow_peak: bool = False,
 ) -> DailyReport:
     raw_market = runtime / "data" / "raw" / market.value
     day = capture_date or latest_capture_date(raw_market)

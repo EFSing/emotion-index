@@ -1,0 +1,41 @@
+{
+  "US": {
+    "TECH_GROWTH": [
+      "artificial intelligence", "AI", "semiconductor", "semiconductors", "chip stocks", "cloud computing",
+      "人工智能", "半导体", "芯片", "云计算", "科技股", "科技板块"
+    ],
+    "CYCLICAL_FINANCE": [
+      "bank stocks", "banking sector", "investment banks", "financial sector", "cyclical stocks",
+      "industrials", "oil stocks", "energy sector",
+      "银行股", "银行板块", "金融股", "金融板块", "顺周期", "工业股", "能源股"
+    ],
+    "DEFENSIVE_DIVIDEND": [
+      "dividend", "dividends", "utilities", "consumer staples", "defensive stocks", "treasury bonds",
+      "红利", "股息", "高分红", "公用事业", "必需消费", "防御股", "美国国债"
+    ],
+    "HIGH_BETA_THEME": [
+      "small cap", "small caps", "small-cap", "small-caps", "russell 2000",
+      "meme stock", "meme stocks", "high beta", "speculative stocks",
+      "小盘股", "罗素2000", "散户抱团股", "高贝塔", "题材股"
+    ]
+  },
+  "CN": {
+    "TECH_GROWTH": [
+      "artificial intelligence", "AI", "semiconductor", "semiconductors", "cloud computing", "STAR market",
+      "人工智能", "半导体", "芯片", "云计算", "科技股", "科技板块", "算力", "科创板", "科创50"
+    ],
+    "CYCLICAL_FINANCE": [
+      "bank stocks", "banking sector", "brokerages", "financial sector", "cyclical stocks", "industrials",
+      "commodity stocks", "银行股", "银行板块", "券商", "金融股", "金融板块", "顺周期",
+      "有色金属", "煤炭板块", "钢铁板块", "工业股"
+    ],
+    "DEFENSIVE_DIVIDEND": [
+      "dividend", "dividends", "utilities", "consumer staples", "defensive stocks",
+      "红利", "股息", "高分红", "公用事业", "必需消费", "防御股", "电力板块"
+    ],
+    "HIGH_BETA_THEME": [
+      "small cap", "small caps", "small-cap", "small-caps", "micro cap", "micro-cap", "meme stock", "high beta",
+      "小盘股", "微盘股", "中证2000", "高贝塔", "高弹性", "题材股", "概念炒作"
+    ]
+  }
+}

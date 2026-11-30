@@ -72,6 +72,13 @@ class ScoreCache:
                 ((key, PROMPT_VERSION, MODEL_NAME, json.dumps(asdict(score))) for key, score in scores.items()),
             )
 
+    def submitted_keys(self, day: date) -> frozenset[str]:
+        rows = self.connection.execute(
+            "SELECT content_hash FROM llm_submissions WHERE request_day=? AND prompt_version=? AND model_name=?",
+            (day.isoformat(), PROMPT_VERSION, MODEL_NAME),
+        )
+        return frozenset(key for key, in rows)
+
     def reserve(self, market: Market, day: date, keys: tuple[str, ...], daily_limit: int) -> tuple[str, ...]:
         """Claim uncached content before HTTP. A failure still consumes its submission slots."""
         accepted = []

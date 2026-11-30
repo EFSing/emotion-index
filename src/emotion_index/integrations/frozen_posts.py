@@ -42,8 +42,9 @@ POST_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OverflowError, R
 def load_market_config(market: Market) -> tuple[MarketWeights, MarketSectors]:
     weights = json.loads(Path("configs/weights.json").read_bytes())[market.value]
     sectors = json.loads(Path("configs/sectors.json").read_bytes())[market.value]
+    keywords = json.loads(Path("configs/sector_keywords.json").read_bytes())[market.value]
     return (MarketWeights.from_mapping(market, weights["automatic"], weights["xhs_weight"]),
-            MarketSectors.from_mapping(market, sectors))
+            MarketSectors.from_mapping(market, sectors, keywords))
 
 
 def capture_dates(raw_market: Path) -> frozenset[date]:

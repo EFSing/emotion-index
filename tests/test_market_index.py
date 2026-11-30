@@ -19,6 +19,7 @@ from emotion_index.domain.market import (
     VolumeObservation,
 )
 from emotion_index.domain.models import ObservationWindow, SocialPost
+from emotion_index.integrations.frozen_posts import load_market_config
 from emotion_index.research.three_track import build_market_snapshot, classify_divergences
 from emotion_index.sentiment.market import aggregate_market_text
 from emotion_index.sources.filter import filter_point_in_time_posts, route_market_post, select_market_posts
@@ -98,6 +99,25 @@ class MarketIndexTests(unittest.TestCase):
         self.assertEqual(
             self.post(Market.US, "xueqiu", "unknown", ("000688.SH",)).sector, Sector.BROAD_MARKET,
         )
+
+    def test_sector_keyword_routing_is_bilingual_and_requires_one_style(self):
+        cases = (
+            (Market.US, (), "UTILITIES pay quarterly dividends", Sector.DEFENSIVE_DIVIDEND),
+            (Market.CN, (), "今日红利股与公用事业走强", Sector.DEFENSIVE_DIVIDEND),
+            (Market.CN, (), "银行股與 AI 走強", Sector.BROAD_MARKET),
+            (Market.US, (), "The utility competition fundraiser", Sector.BROAD_MARKET),
+            (Market.US, (), "Samurai stocks rise", Sector.BROAD_MARKET),
+            (Market.US, ("QQQ",), "港媒稱AI股反彈", Sector.TECH_GROWTH),
+            (Market.US, ("xlu",), "semiconductors and small-cap stocks", Sector.DEFENSIVE_DIVIDEND),
+            (Market.US, ("SMH", "XLE"), "dividend stocks", Sector.DEFENSIVE_DIVIDEND),
+            (Market.CN, ("510880.SH", "588000.SH"), "主要指数上涨", Sector.BROAD_MARKET),
+        )
+        configs = {market: load_market_config(market)[1] for market in Market}
+        for market, tickers, text, expected in cases:
+            with self.subTest(market=market, tickers=tickers, text=text):
+                original = self.post(market, "xueqiu", "fixture", tickers)
+                routed = route_market_post(replace(original.post, text=text), configs[market])
+                self.assertEqual(routed.sector, expected)
 
     def test_missing_sources_normalize_and_do_not_invent_text_scores(self):
         primary = self.post(Market.CN, "xueqiu", "a")

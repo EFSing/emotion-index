@@ -125,6 +125,7 @@ class DailyReportTests(unittest.TestCase):
         self.rclone = self.enterContext(patch("emotion_index.integrations.gdrive_sync.subprocess.run"))
         self.enterContext(patch.dict("os.environ", {
             **SMTP_ENV, **BARK_ENV, "DEEPSEEK_API_KEY": "fixture-deepseek-key",
+            "EMOTION_INDEX_DAILY_LIMIT": "300",
             "EMOTION_INDEX_RCLONE_REMOTE": "workdrive", "EMOTION_INDEX_CN_MARKET_HOLIDAYS": "",
             "EMOTION_INDEX_US_MARKET_HOLIDAYS": "", "EMOTION_INDEX_SMTP_TLS": "starttls",
             "EMOTION_INDEX_SMTP_PORT": "587",
@@ -292,11 +293,15 @@ class DailyReportTests(unittest.TestCase):
         us_ledger.upsert(ledger_row(Market.US, previous_day, 999, NOW))
         score_market(Market.US, self.runtime, capture_date=DAY)
         self.assertEqual(self.deepseek.call_count, 1)
-        us_paths = self.cli_report(Market.US)
+        us_paths = self.cli_report(Market.US, "--daily-limit", "20")
         us_html, us = self.verify_report(*us_paths, Market.US)
         self.assertEqual(us["cutoff_at"], us_receipt["finished_at"])
         self.assertEqual(us["scoring_mode"], "DEEPSEEK")
         self.assertEqual(us["audit"]["scoring"]["cache_hits"], 10)
+        self.assertEqual(us["audit"]["scoring"]["daily_limit"], 20)
+        self.assertEqual(sum(us["audit"]["scoring"]["sector_pre_routed_counts"].values()), 10)
+        self.assertEqual(us["audit"]["scoring"]["deduplicated_same_text_count"], 0)
+        self.assertEqual(us["audit"]["scoring"]["native_sentiment_counts"], {"BULLISH": 0, "BEARISH": 0})
         self.assertEqual(self.deepseek.call_count, 1)
         self.assertEqual(us["post_count"], 10)
         self.assertEqual(us["audit"]["apewisdom_heat"]["ticker_count"], 1)
@@ -323,6 +328,7 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(self.deepseek.call_count, 4)
         self.assertEqual(cn["cutoff_at"], cn_receipt["finished_at"])
         self.assertEqual(cn["scoring_mode"], "DEGRADED_LEXICON")
+        self.assertEqual(cn["audit"]["scoring"]["daily_limit"], 300)
         self.assertEqual(cn["audit"]["apewisdom_heat"]["status"], "NOT_APPLICABLE")
         self.assertEqual(cn["volume_flag"], "WARMUP")
         self.assertIsNone(cn["volume_zscore_20d"])
