@@ -48,7 +48,7 @@
 
 ## 当前所处阶段与待推进事项
 
-- **当前状态**：`V2_1_PR_5_PENDING_ACCEPTANCE`。PR-5 完成盘中追加批次、旧快照兼容、跨 UTC 日回放与双市场定时模板。
+- **当前状态**：`V2_1_PR_5_MERGED`。PR-5 已合并 `main`，包含盘中追加批次、旧快照兼容、跨 UTC 日回放与双市场定时模板。
 - **下一步**：
-  1. 验收并合并 PR-5，再按 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 依次实施并验收 **PR-6 → PR-7 → PR-8**。
+  1. 从最新 `main` 按 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 依次实施并验收 **PR-6 → PR-7 → PR-8**。
   2. 完成后执行工作日实盘干跑验收并启用更新后的 VPS 盘中与收盘 systemd 定时任务。

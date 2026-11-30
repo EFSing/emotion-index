@@ -6,12 +6,11 @@
 - **本地工作目录**：各开发机上以各自克隆的单一仓库根目录 `emotion-index/` 为准（遵循 [AGENTS.md](AGENTS.md) 单一工作树约束）
 - **远端仓库**：`https://github.com/EFSing/emotion-index.git`
 - **默认主分支**：`main`
-- **当前语义阶段**：`V2_1_PR_5_PENDING_ACCEPTANCE`（Phase 0 已合入 `main`，V2.1 定稿计划见 [docs/PLAN_V2_1_DATA_EXPANSION.md](docs/PLAN_V2_1_DATA_EXPANSION.md)）
+- **当前语义阶段**：`V2_1_PR_5_MERGED`（Phase 0 与 PR-5 已合并 `main`，V2.1 定稿计划见 [docs/PLAN_V2_1_DATA_EXPANSION.md](docs/PLAN_V2_1_DATA_EXPANSION.md)）
 - **动态 Git / GitHub 状态**：`EXTERNAL_VERIFY_REQUIRED`（每次会话启动时通过 `git status -sb`、`git log -n 5` 及 GitHub Actions 页面实时核验）
 - **Next Action（新设备/公司电脑交接步骤）**：
-  1. 拉取远端并核验 `origin/main`。Phase 0 基线已快进到 `61f5c65`，见 [main CI](https://github.com/EFSing/emotion-index/actions/runs/46337890996)。
-  2. 严格按 [docs/PLAN_V2_1_DATA_EXPANSION.md](docs/PLAN_V2_1_DATA_EXPANSION.md) 依次验收并合并。PR-5 通过验收后再启动 PR-6。
-     - **PR-5**：`feat/pr-5-intraday-multibatch-capture`（盘中多批次不可变冻结、跨 UTC 日回放、盘中 systemd 定时）
+  1. 拉取远端并核验最新 `origin/main` 和 [main CI](https://github.com/EFSing/emotion-index/actions/workflows/ci.yml?branch=main)。
+  2. 从最新 `main` 开发 PR-6，按 [docs/PLAN_V2_1_DATA_EXPANSION.md](docs/PLAN_V2_1_DATA_EXPANSION.md) 依次验收并合并。
      - **PR-6**：`feat/pr-6-free-sources-and-pagination`（`configs/feeds.json`、翻页扩容、免费新闻/7x24 快讯、ApeWisdom 独立热度与新权重）
      - **PR-7**：`feat/pr-7-sector-routing-and-stratified-quota`（板块中英文关键词预路由、默认 300 条可配 + 同文去重 + 双分层精选）
      - **PR-8**：`feat/pr-8-research-export-and-isolated-backfill`（只读研究 SQLite/JSONL 导出 + 物理隔离 `POST_HOC_UNVERIFIED` 历史回溯）
@@ -29,7 +28,7 @@
 | V2 PR-3 | `codex/pr-3-deepseek-scoring` | 已合并 `main` | 完成 DeepSeek 谷值 5 折窗口门禁、SQLite 持久化哈希缓存与并发配额事务、中英双语词典降级（`DEGRADED_LEXICON`）、冻结快照帖子解析、按平台权重分层 Top-N 精选及 `score` 子命令 |
 | V2 PR-4 | `codex/pr-4-report-ledger-deploy` | 已合并 `main` | 完成美股/A 股客观盘面情绪锚解析、JSONL 幂等历史账本、V2 三轨自包含中文 HTML 日报与只读 `emotion_summary` 原子两阶段发布、SMTP/Bark 通知、rclone Google Drive 增量同步与 60 天清理、及 VPS systemd 定时部署模板 |
 | V2 实盘适配与 V2.1 规划 | `codex/deepseek-flash-deploy` | 已合入 `main` | 完成 `deepseek-flash` 切换、腾讯 `qfq` 兼容、Bluesky 公开多作者 Feed、Cboe VIX 回退、跨设备路径去硬编码，以及 V2.1 数据扩容定稿计划 [docs/PLAN_V2_1_DATA_EXPANSION.md](docs/PLAN_V2_1_DATA_EXPANSION.md) |
-| V2.1 PR-5 | `feat/pr-5-intraday-multibatch-capture` | 待验收 | 盘中多批次不可变采集、跨 UTC 日回放和双市场定时模板 |
+| V2.1 PR-5 | `feat/pr-5-intraday-multibatch-capture` | 已合并 `main` | 盘中多批次不可变采集、跨 UTC 日回放和双市场定时模板 |
 
 ## 3. 新设备 / 新会话最小恢复路径
 
