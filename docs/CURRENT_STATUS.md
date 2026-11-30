@@ -52,9 +52,15 @@
 - StockTwits 和 Bluesky 有界翻页，发生限流时保留成功页。StockTwits 原生多空标签随帖回放。ApeWisdom 汇总最多三页，以 `audit.apewisdom_heat` 输出独立热度，并已从[文本权重](../configs/weights.json)移出。
 - 离线验收覆盖分页限流、新源解析、时点回放和双市场日报。公开端点抽查时，MarketWatch MarketPulse 的最新条目为 2025 年 7 月 3 日。工作日实盘验收仍安排在 PR-8 完成后。
 
+## V2.1 PR-7 板块预路由与双分层配额（已合入 `main`）
+
+- 双市场使用 [中英文关键词配置](../configs/sector_keywords.json)。精确代码命中唯一非宽基板块时优先采用，否则按文本关键词匹配。关键词跨板块命中或无命中时回落到 `BROAD_MARKET`。
+- `score` 与 `report` 的每日每市场配额按 `--daily-limit`、`EMOTION_INDEX_DAILY_LIMIT`、默认 `300` 的顺序取值。同平台同文先折叠为代表，打分后共享结果。默认配额下四个风格板块各预留 20 条，剩余槽位按平台有效权重分配。
+- 日报 `audit.scoring` 新增 `sector_pre_routed_counts`、`deduplicated_same_text_count` 和 `native_sentiment_counts`。离线验收覆盖中英文路由冲突、小配额保底、同文缓存复用和配额耗尽。
+
 ## 当前所处阶段与待推进事项
 
-- 当前阶段为 `V2_1_PR_6_MERGED`。
+- 当前阶段为 `V2_1_PR_7_MERGED`。
 - **下一步**：
-  1. 从最新 `main` 按 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 依次实施并验收 **PR-7 → PR-8**。
+  1. 从最新 `main` 按 [V2.1 计划](PLAN_V2_1_DATA_EXPANSION.md)实施并验收 **PR-8** 的只读研究导出与物理隔离的历史回溯。
   2. 完成后执行工作日实盘干跑验收并启用更新后的 VPS 盘中与收盘 systemd 定时任务。
