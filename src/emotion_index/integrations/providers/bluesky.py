@@ -1,20 +1,25 @@
 """Public multi-author Bluesky feeds for US market discussion."""
 
-from urllib.parse import urlencode
+import json
 
-from emotion_index.integrations.providers.http import Feed, json_list
-
-PUBLIC_FEEDS = (
-    ("stock_market", "at://did:plc:u7et7kmw7evmiefdmlf2gztd/app.bsky.feed.generator/aaai6g5vh2irq"),
-    ("trading", "at://did:plc:vo7tbj7e6pzsvjf2ghihkjun/app.bsky.feed.generator/aaafqx3dmqud2"),
-    ("bluestocks", "at://did:plc:t26pw5zbvjkx5z5eo3axomoc/app.bsky.feed.generator/stock-market"),
-)
+from emotion_index.integrations.providers.http import PaginatedFeed, json_list, with_query
 
 
-def feeds() -> tuple[Feed, ...]:
-    base = "https://public.api.bsky.app/xrpc/app.bsky.feed.getFeed?"
+def _next_url(url: str, body: bytes) -> str | None:
+    page = json.loads(body)
+    cursor = page.get("cursor")
+    if page["feed"] and isinstance(cursor, str) and cursor.strip():
+        return with_query(url, cursor=cursor)
+    return None
+
+
+def feeds(config: dict) -> tuple[PaginatedFeed, ...]:
+    base = "https://public.api.bsky.app/xrpc/app.bsky.feed.getFeed"
     validate = json_list("feed")
     return tuple(
-        Feed("bluesky", f"feed:{name}", base + urlencode({"feed": uri, "limit": 65}), validate)
-        for name, uri in PUBLIC_FEEDS
+        PaginatedFeed(
+            "bluesky", f"feed:{name}", with_query(base, feed=uri, limit=config["limit"]), validate,
+            max_pages=config["max_pages"], delay_seconds=config["delay_seconds"], next_url=_next_url,
+        )
+        for name, uri in config["feeds"].items()
     )

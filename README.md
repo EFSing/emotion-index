@@ -69,9 +69,11 @@ export PYTHONDONTWRITEBYTECODE=1
 
 每轮采集输出一份 JSON 收据路径。收据按子源记录成功、限流、超时、鉴权失败、未配置和缺失等状态。原始响应保存在 `.runtime/data/raw/<market>/<platform>/<UTC 日期>.json`，解码每条 `payload_base64` 即可取得原始字节并核对 `sha256`。每条响应的 `fetched_at` 和 `available_at` 均为实际接收时刻。回放使用观察窗口的截止时刻筛选成功响应，再按帖子发布时间校验。已有平台日文件经校验后复用，响应内容、时间和失败记录随日文件保留。当天没有生成日文件的平台可以重新采集。
 
-### RSS 与盘面锚
+### 免费公开源、RSS 与盘面锚
 
-为各市场单独设置 `EMOTION_INDEX_RSS_<市场>_<路由>_URL`。自托管 RSSHub URL 可包含市场过滤参数。每条 URL 可选用同前缀的 `_COOKIE` 设置访问 RSSHub 的 Cookie。雪球上游会话由 RSSHub 实例自己的 `XUEQIU_COOKIES` 配置管理。
+[`configs/feeds.json`](configs/feeds.json) 配置美股 StockTwits、Bluesky、ApeWisdom、标准财经 RSS 与 A 股直连快讯。StockTwits 和 Bluesky 逐页冻结响应，遇到限流时保留成功页。StockTwits 的原生多空标签随冻结帖子回放，在打分 JSON 中以 `native_sentiment` 输出。ApeWisdom 的 Reddit 提及量、排名和 24 小时变化输出到美股报告的 `audit.apewisdom_heat`，采用截止时刻内最近一批可用快照。
+
+设置 `EMOTION_INDEX_RSSHUB_BASE_URL` 可启用两个市场各自的默认路由。可用 `EMOTION_INDEX_RSS_<市场>_<路由>_URL` 覆盖对应路由，多个 URL 用逗号或换行分隔。显式 URL 可使用同前缀的 `_COOKIE`。雪球上游会话由 RSSHub 实例的 `XUEQIU_COOKIES` 配置管理。
 
 | 路由变量名 | 市场 | URL 示例路径 |
 | --- | --- | --- |
@@ -81,9 +83,10 @@ export PYTHONDONTWRITEBYTECODE=1
 | `WALLSTREETCN` | US、CN | `/wallstreetcn/news/global` |
 | `JIN10` | US、CN | `/jin10/telegraph` |
 | `SINA` | CN | `/sina/news/roll` |
+| `GELONGHUI` | CN | `/gelonghui/live` |
 | `JISILU` | CN | 自托管实例中可用的免登集思录 RSS 路由 |
 
-美股盘面锚冻结 CNN 恐慌贪婪指数和 Yahoo Finance 日线，设置 `EMOTION_INDEX_FINNHUB_TOKEN` 后也尝试 Finnhub 新闻情绪。A 股盘面锚冻结腾讯财经的宽基和风格日线。每条行情请求独立记入收据。
+设置 `EMOTION_INDEX_FINNHUB_TOKEN` 启用 Finnhub 免费大盘与公司新闻。美股盘面锚冻结 CNN 恐慌贪婪指数和 Yahoo Finance 日线。拥有 Finnhub 新闻情绪接口权限时，可另设 `EMOTION_INDEX_FINNHUB_SENTIMENT_ENABLED=1` 启用该接口。A 股盘面锚冻结腾讯财经的宽基和风格日线。每条行情请求独立记入收据。
 
 ### 小红书 Inbox
 

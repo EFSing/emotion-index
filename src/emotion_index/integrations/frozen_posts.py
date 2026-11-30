@@ -12,12 +12,13 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
-from emotion_index.domain.market import Market, MarketSectors, MarketWeights
+from emotion_index.domain.market import Market, MarketSectors, MarketWeights, Sector
 from emotion_index.domain.models import SocialPost, parse_utc_timestamp
 from emotion_index.integrations.capture import (
     SNAPSHOT_ERRORS, is_batch_filename, iter_platform_snapshot_paths, load_frozen_snapshot,
 )
-from emotion_index.integrations.providers.http import Response
+from emotion_index.integrations.providers.cn_flash import EASTMONEY_ROWS, SINA_ROWS, WSCN_ROWS
+from emotion_index.integrations.providers.http import Response, read_json_rows
 from emotion_index.integrations.providers.xhs_inbox import parse_posts as parse_xhs
 
 ATOM = "http://www.w3.org/2005/Atom"
@@ -25,9 +26,16 @@ RSS1 = "http://purl.org/rss/1.0/"
 CASHTAG = re.compile(r"\$([A-Za-z]{1,10}|\d{6}(?:\.[A-Za-z]+)?)\b")
 TICKER_WORD = re.compile(r"\b[A-Z]{2,10}\b")
 US_MARKET_TERMS = re.compile(
-    r"\b(?:stocks?|equities|nasdaq|dow jones|wall street|etfs?|treasur(?:y|ies)|"
-    r"federal reserve|vix)\b|\bs&p\s*500\b", re.IGNORECASE,
+    r"\b(?:stocks?|equities|stock market|nasdaq|dow jones|russell 2000|wall street|etfs?|"
+    r"treasur(?:y|ies)|federal reserve|fomc|vix|earnings|market cap|dividends?|"
+    r"index funds?|rate cuts?|rate hikes?|bull market|bear market|megacap|mag(?:nificent)?\s*7)\b"
+    r"|\bs\s*&\s*p\s*500\b", re.IGNORECASE,
 )
+US_DISCUSSION_SYMBOLS = frozenset({
+    "DIA", "AAPL", "MSFT", "GOOG", "GOOGL", "AMZN", "META", "TSLA", "AVGO", "AMD", "NFLX",
+    "JPM", "BAC", "XOM", "CVX", "PG", "NEE", "TLT", "XLV",
+})
+CHINA_TIME = timezone(timedelta(hours=8))
 POST_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)
 
 
@@ -67,6 +75,80 @@ def utc_date_span(start_day: date, end_day: date) -> tuple[date, ...]:
     return tuple(start_day + timedelta(days=offset) for offset in range((end_day - start_day).days + 1))
 
 
+def load_apewisdom_heat(
+    raw_market: Path, days: tuple[date, ...], cutoff_at: datetime, sectors: MarketSectors,
+    *, window_start: datetime | None = None,
+) -> dict:
+    """Use the latest usable capture's pages as one point-in-time ranking."""
+    empty = {"fetched_at": None, "ticker_count": 0, "tickers": []}
+    if sectors.market is not Market.US:
+        return {"status": "NOT_APPLICABLE", **empty}
+    if cutoff_at.utcoffset() is None:
+        raise ValueError("cutoff_at must be timezone-aware")
+    sectors_by_symbol = dict(sectors.by_symbol)
+    latest = None
+    heat = []
+    for day in sorted(set(days)):
+        identity = {"market": "US", "platform": "apewisdom", "capture_date": day.isoformat()}
+        for path in iter_platform_snapshot_paths(raw_market, "apewisdom", day):
+            try:
+                snapshot = load_frozen_snapshot(path, identity=identity)
+            except SNAPSHOT_ERRORS:
+                continue
+            if snapshot.is_late_batch(cutoff_at):
+                continue
+            rows = []
+            observed_at = None
+            for response in snapshot.responses:
+                stamp = response.fetched_at
+                if (response.reason is not None or stamp > cutoff_at
+                        or (window_start is not None and stamp < window_start)):
+                    continue
+                try:
+                    page = read_json_rows(response.body, "results")
+                except POST_ERRORS:
+                    continue
+                for row in page:
+                    try:
+                        rows.append(_apewisdom_ticker(row, stamp, sectors_by_symbol))
+                    except POST_ERRORS:
+                        continue
+                observed_at = stamp if observed_at is None else max(observed_at, stamp)
+            if rows and (latest is None or observed_at > latest):
+                latest = observed_at
+                heat = rows
+    if latest is None:
+        return {"status": "NO_USABLE_DATA", **empty}
+    unique = {}
+    for ticker in sorted(heat, key=lambda row: (row["rank"], row["ticker"])):
+        unique.setdefault(ticker["ticker"], ticker)
+    return {"status": "VERIFIED", "fetched_at": latest.isoformat(),
+            "ticker_count": len(unique), "tickers": list(unique.values())}
+
+
+def _apewisdom_ticker(row: dict, stamp: datetime, sectors: dict[str, Sector]) -> dict:
+    ticker = row["ticker"].strip().upper()
+    name = row.get("name", "")
+    if not ticker or not isinstance(name, str):
+        raise ValueError("invalid ApeWisdom ticker")
+    ticker.encode("utf-8")
+    name.encode("utf-8")
+    counts = {key: row[key] for key in ("rank", "mentions", "upvotes")}
+    counts.update({key: row.get(key) for key in ("rank_24h_ago", "mentions_24h_ago")})
+    for key, value in counts.items():
+        if value is None and key.endswith("_24h_ago"):
+            continue
+        if type(value) is not int or (key != "upvotes" and value < 0) or (key == "rank" and value == 0):
+            raise ValueError("invalid ApeWisdom count")
+    prior = counts["mentions_24h_ago"]
+    return {
+        "ticker": ticker, "name": name, **counts,
+        "mentions_change_24h": counts["mentions"] - prior if prior is not None else None,
+        "sector": sectors.get(ticker, Sector.BROAD_MARKET).value,
+        "available_at": stamp.isoformat(),
+    }
+
+
 def load_market_posts(
     raw_market: Path, market: Market, day: date, platforms: frozenset[str], sectors: MarketSectors,
     *, days: tuple[date, ...] | None = None, window_start: datetime | None = None,
@@ -77,7 +159,7 @@ def load_market_posts(
     diagnostics = {}
     tracked_symbols = frozenset(symbol for symbol, _ in sectors.by_symbol)
     load_days = (day,) if days is None else tuple(sorted(set(days)))
-    for platform in sorted(platforms):
+    for platform in sorted(platforms - {"apewisdom"}):
         counts = {
             "parsed_posts": 0, "invalid_rows": 0, "invalid_responses": 0,
             "batches_loaded": 0, "batches_invalid": 0, "batches_late": 0,
@@ -105,14 +187,13 @@ def load_market_posts(
                     observed_at = snapshot.fetched_at if snapshot.schema_version == 2 else response.fetched_at
                     if latest is None or observed_at > latest:
                         latest = observed_at
-                    if platform != "apewisdom":
-                        in_window = (
-                            (window_start is None or window_start <= response.fetched_at)
-                            and (cutoff_at is None or response.fetched_at <= cutoff_at)
-                        )
-                        _collect_posts(posts, counts, platform, market, response, tracked_symbols, in_window)
+                    in_window = (
+                        (window_start is None or window_start <= response.fetched_at)
+                        and (cutoff_at is None or response.fetched_at <= cutoff_at)
+                    )
+                    _collect_posts(posts, counts, platform, market, response, tracked_symbols, in_window)
         if counts["batches_loaded"]:
-            counts["status"] = "AGGREGATE_ONLY" if platform == "apewisdom" else "VERIFIED"
+            counts["status"] = "VERIFIED"
         elif counts["batches_invalid"]:
             counts["status"] = "SNAPSHOT_UNREADABLE_OR_INVALID"
         elif counts["batches_late"]:
@@ -157,8 +238,13 @@ def _parse(
         rows = json.loads(response.body)["messages"]
         parse = _stocktwits_post
     else:
-        rows = _feed_rows(response.body)
-        parse = _feed_post
+        source = response.source.partition(":")[0]
+        if source in JSON_NEWS:
+            fields, parse = JSON_NEWS[source]
+            rows = read_json_rows(response.body, *fields)
+        else:
+            rows = _feed_rows(response.body)
+            parse = _feed_post
     if not isinstance(rows, list):
         raise ValueError("invalid frozen posts")
     posts = []
@@ -177,6 +263,7 @@ def _parse(
 def _post(
     platform: str, response: Response, post_id: str, author: str, published: datetime, text: str,
     symbols: tuple[str, ...] = (), likes: int = 0, replies: int = 0, reposts: int = 0,
+    native_sentiment: str | None = None,
 ) -> SocialPost:
     if not all(isinstance(value, str) for value in (post_id, author, text, *symbols)) or not text.strip():
         raise ValueError("invalid post text or identity")
@@ -185,7 +272,10 @@ def _post(
     if any(type(value) is not int for value in (likes, replies, reposts)):
         raise ValueError("invalid engagement counts")
     tickers = tuple(dict.fromkeys(symbol.upper() for symbol in (*symbols, *CASHTAG.findall(text))))
-    return SocialPost(platform, post_id, author, published, response.fetched_at, tickers, text, likes, replies, reposts)
+    return SocialPost(
+        platform, post_id, author, published, response.fetched_at, tickers, text, likes, replies, reposts,
+        native_sentiment,
+    )
 
 
 def _bluesky_post(
@@ -210,9 +300,10 @@ def _bluesky_feed_post(
     if kind == "author" and post["author"]["handle"].lower() != handle:
         return None
     text = post["record"]["text"]
-    symbols = tuple(symbol for symbol in TICKER_WORD.findall(text) if symbol in tracked_symbols)
+    relevant_symbols = tracked_symbols | US_DISCUSSION_SYMBOLS
+    symbols = tuple(symbol for symbol in TICKER_WORD.findall(text) if symbol in relevant_symbols)
     cashtags = {tag.upper() for tag in CASHTAG.findall(text)}
-    if not (symbols or cashtags.intersection(tracked_symbols) or US_MARKET_TERMS.search(text)):
+    if not (symbols or cashtags.intersection(relevant_symbols) or US_MARKET_TERMS.search(text)):
         return None
     return _bluesky_post(post, platform, response, symbols)
 
@@ -222,11 +313,16 @@ def _stocktwits_post(row: dict, platform: str, response: Response) -> SocialPost
     if type(post_id) is not int and not isinstance(post_id, str):
         raise ValueError("invalid Stocktwits ID")
     symbols = tuple(symbol["symbol"] for symbol in (row.get("symbols") or []))
+    entities = row.get("entities")
+    sentiment = entities.get("sentiment") if isinstance(entities, dict) else None
+    basic = sentiment.get("basic") if isinstance(sentiment, dict) else None
+    label = basic.strip().upper() if isinstance(basic, str) else None
     return _post(
         platform, response, str(post_id), str((row.get("user") or {}).get("id", "")),
         parse_utc_timestamp(row["created_at"], "created_at"), row["body"], symbols or (response.source,),
         likes=(row.get("likes") or {}).get("total", 0), replies=(row.get("conversation") or {}).get("replies", 0),
         reposts=(row.get("reshares") or {}).get("reshared_count", 0),
+        native_sentiment=label if label in {"BULLISH", "BEARISH"} else None,
     )
 
 
@@ -252,6 +348,83 @@ class _FeedText(HTMLParser):
         self.parts.append(data)
 
 
+def _news_text(*values: str) -> str:
+    text_parts = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        parser = _FeedText()
+        parser.feed(value)
+        parser.close()
+        text = " ".join(" ".join(parser.parts).split())
+        if text and text not in text_parts:
+            text_parts.append(text)
+    return " ".join(text_parts)
+
+
+def _unix_publication(seconds: int) -> datetime:
+    if type(seconds) is not int or seconds <= 0:
+        raise ValueError("publication time must be positive Unix seconds")
+    return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=seconds)
+
+
+def _china_publication(stamp: str) -> datetime:
+    if not isinstance(stamp, str):
+        raise ValueError("Chinese flash publication time must be a string")
+    try:
+        return parse_utc_timestamp(stamp, "Chinese flash publication")
+    except ValueError:
+        local = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+        return local.replace(tzinfo=CHINA_TIME).astimezone(timezone.utc)
+
+
+def _news_id(value: str | int) -> str:
+    if type(value) not in {str, int} or not str(value).strip():
+        raise ValueError("invalid news ID")
+    return str(value).strip()
+
+
+def _finnhub_post(row: dict, platform: str, response: Response) -> SocialPost:
+    related = row.get("related") or ""
+    symbols = tuple(value.strip() for value in related.split(",") if value.strip())
+    source = response.source.partition(":")[2]
+    if not symbols and source and source.isupper():
+        symbols = (source,)
+    post_id = row.get("url") or "finnhub:" + _news_id(row["id"])
+    return _post(platform, response, post_id, row.get("source") or "finnhub",
+                 _unix_publication(row["datetime"]), _news_text(row["headline"], row.get("summary")), symbols)
+
+
+def _wscn_post(row: dict, platform: str, response: Response) -> SocialPost:
+    return _post(
+        platform, response, "wscn:" + _news_id(row["id"]), "wallstreetcn",
+        _unix_publication(row["display_time"]),
+        _news_text(row.get("title"), row.get("content_text") or row.get("content")),
+    )
+
+
+def _sina_post(row: dict, platform: str, response: Response) -> SocialPost:
+    return _post(
+        platform, response, "sina:" + _news_id(row["id"]), "sina",
+        _china_publication(row["create_time"]), _news_text(row["rich_text"]),
+    )
+
+
+def _eastmoney_post(row: dict, platform: str, response: Response) -> SocialPost:
+    return _post(
+        platform, response, "eastmoney:" + _news_id(row["code"]), "eastmoney",
+        _china_publication(row["showTime"]), _news_text(row["title"], row.get("summary")),
+    )
+
+
+JSON_NEWS = {
+    "finnhub_news": ((), _finnhub_post),
+    "wscn_live": (WSCN_ROWS, _wscn_post),
+    "sina_zhibo": (SINA_ROWS, _sina_post),
+    "eastmoney_flash": (EASTMONEY_ROWS, _eastmoney_post),
+}
+
+
 def _feed_post(row: ElementTree.Element, platform: str, response: Response) -> SocialPost:
     fields = {}
     for child in row:
@@ -263,19 +436,16 @@ def _feed_post(row: ElementTree.Element, platform: str, response: Response) -> S
     try:
         published = parse_utc_timestamp(stamp, "feed publication")
     except ValueError:
-        published = parsedate_to_datetime(stamp)
-        if published.utcoffset() is None:
-            raise ValueError("feed publication requires an explicit timezone")
-        published = published.astimezone(timezone.utc)
-    text_parts = []
-    for field in ("title", "encoded", "content", "description", "summary"):
-        parser = _FeedText()
-        parser.feed(fields.get(field, ""))
-        parser.close()
-        text = " ".join(" ".join(parser.parts).split())
-        if text and text not in text_parts:
-            text_parts.append(text)
-    text = " ".join(text_parts)
+        if (platform == "us_news" and response.source == "investing_stocks"
+                and re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", stamp)):
+            # The Investing.com Stocks feed omits the UTC offset in its publication timestamps.
+            published = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        else:
+            published = parsedate_to_datetime(stamp)
+            if published.utcoffset() is None:
+                raise ValueError("feed publication requires an explicit timezone")
+            published = published.astimezone(timezone.utc)
+    text = _news_text(*(fields.get(key, "") for key in ("title", "encoded", "content", "description", "summary")))
     # The per-market capture route provides the scope. Prefer the shared item link across overlapping feeds.
     post_id = fields.get("link") or fields.get("guid") or fields.get("id")
     if not post_id:

@@ -64,6 +64,7 @@ class SocialPost:
     likes: int
     replies: int
     reposts: int
+    native_sentiment: str | None = None
 
     def __post_init__(self) -> None:
         if not self.platform.strip() or not self.post_id.strip():
@@ -76,6 +77,8 @@ class SocialPost:
             )
         if self.likes < 0 or self.replies < 0 or self.reposts < 0:
             raise ValueError("Engagement counts must be non-negative")
+        if self.native_sentiment not in (None, "BULLISH", "BEARISH"):
+            raise ValueError("native_sentiment must be BULLISH, BEARISH, or None")
 
 
 @dataclass(frozen=True)

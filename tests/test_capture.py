@@ -5,11 +5,12 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,7 +18,12 @@ from emotion_index.app.cli import main
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import ObservationWindow, parse_utc_timestamp
 from emotion_index.integrations.capture import capture_market, iter_platform_snapshot_paths, load_available_responses
-from emotion_index.integrations.providers.bluesky import PUBLIC_FEEDS
+from emotion_index.integrations.frozen_posts import load_apewisdom_heat, load_market_config
+from emotion_index.integrations.providers.bluesky import feeds as bluesky_feeds
+from emotion_index.integrations.providers.cn_flash import EASTMONEY_URL, SINA_URL, WSCN_URL
+from emotion_index.integrations.providers.feed_registry import load_feed_registry
+from emotion_index.integrations.providers.rss_feeds import feeds as rss_feeds
+from emotion_index.integrations.providers.stocktwits import feeds as stocktwits_feeds
 from emotion_index.integrations.providers.us_anchor import CBOE_VIX_URL
 from emotion_index.integrations.providers.xhs_inbox import parse_posts
 from emotion_index.integrations.storage import atomic_publish_bytes
@@ -27,8 +33,9 @@ NOW = datetime(2026, 11, 27, 22, 30, tzinfo=timezone.utc)
 DAY = NOW.date().isoformat()
 RSS = b'<?xml version="1.0"?><rss version="2.0"><channel><title>Markets</title></channel></rss>\r\n'
 ATOM = b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Markets</title></feed>'
-APES = b'{  "results": [{ "ticker": "SPY", "mentions": "9" }] }\r\n'
+APES = b'{  "pages": 1, "results": [{"rank":1,"ticker":"SPY","mentions":9,"upvotes":2}] }\r\n'
 STOCKTWITS = b'{"messages":[{"id":1,"entities":{"sentiment":{"basic":"Bullish"}}}]}'
+US_FEEDS = load_feed_registry()["US"]
 
 
 def response(body, status=200):
@@ -39,11 +46,11 @@ def response(body, status=200):
 
 def public_api_stub(request, timeout):
     url = urlsplit(request.full_url)
-    if url.netloc == "apewisdom.io" and url.path == "/api/v1.0/filter/all-stocks":
+    if url.netloc == "apewisdom.io" and url.path == "/api/v1.0/filter/all-stocks/page/1":
         return response(APES)
     if url.netloc == "public.api.bsky.app" and url.path.endswith("getFeed"):
         params = parse_qs(url.query)
-        if params["feed"][0] not in dict(PUBLIC_FEEDS).values() or params["limit"] != ["65"]:
+        if params["feed"][0] not in US_FEEDS["bluesky"]["feeds"].values() or params["limit"] != ["100"]:
             raise AssertionError("Bluesky capture must use the bounded public market feeds")
         return response(b'{"feed":[]}')
     if url.netloc == "api.stocktwits.com" and url.path.startswith("/api/2/streams/symbol/"):
@@ -56,10 +63,21 @@ def public_api_stub(request, timeout):
         if parse_qs(url.query) != {"range": ["3mo"], "interval": ["1d"]}:
             raise AssertionError("Yahoo histories must include the prior trading sessions")
         return response(b'{"chart":{"result":[{"timestamp":[1],"indicators":{"quote":[{"close":[10]}]}}],"error":null}}')
-    if url.netloc == "finnhub.io" and url.path == "/api/v1/news-sentiment":
+    if url.netloc == "finnhub.io":
         if request.get_header("X-finnhub-token") != "synthetic-finnhub-token":
             raise AssertionError("Finnhub credential was not sent")
-        return response(b'{"sentiment":{"bullishPercent":0.55}}')
+        if url.path == "/api/v1/news-sentiment":
+            return response(b'{"sentiment":{"bullishPercent":0.55}}')
+        if url.path in {"/api/v1/news", "/api/v1/company-news"}:
+            return response(b"[]")
+    if request.full_url in US_FEEDS["us_news_rss"].values():
+        return response(RSS)
+    if request.full_url.startswith(WSCN_URL + "?"):
+        return response(b'{"data":{"items":[]}}')
+    if request.full_url.startswith(SINA_URL + "?"):
+        return response(b'{"result":{"data":{"feed":{"list":[]}}}}')
+    if request.full_url.startswith(EASTMONEY_URL + "?"):
+        return response(b'{"data":{"fastNewsList":[]}}')
     if url.netloc == "web.ifzq.gtimg.cn":
         symbol, period, _, _, count_, adjustment = parse_qs(url.query)["param"][0].split(",")
         if period != "day" or int(count_) <= 20 or adjustment != "qfq":
@@ -114,13 +132,26 @@ class CaptureTests(unittest.TestCase):
         receipt = self.capture(env=env, clock=clock)
         platforms = self.platforms(receipt)
         self.assertEqual(set(platforms), {
-            "apewisdom", "bluesky", "stocktwits", "xueqiu", "chinese_news", "us_anchor", "xhs",
+            "apewisdom", "bluesky", "stocktwits", "xueqiu", "chinese_news", "us_news", "us_anchor", "xhs",
         })
-        self.assertTrue(all(item["status"] == "CAPTURED" for name, item in platforms.items() if name != "xhs"))
+        self.assertTrue(all(item["status"] == "CAPTURED" for name, item in platforms.items()
+                            if name not in {"xhs", "us_anchor"}))
         self.assertEqual([item["source"] for item in platforms["bluesky"]["responses"]],
-                         [f"feed:{name}" for name, _ in PUBLIC_FEEDS])
-        self.assertEqual(len(platforms["stocktwits"]["responses"]), 6)
+                         [f"feed:{name}" for name in US_FEEDS["bluesky"]["feeds"]])
+        self.assertEqual(len(platforms["stocktwits"]["responses"]), 20)
+        self.assertEqual(len(platforms["us_news"]["responses"]), 16)
         self.assertEqual(len(platforms["us_anchor"]["responses"]), 9)
+        self.assertEqual(platforms["us_anchor"]["responses"][-1]["reason"], "SOURCE_NOT_CONFIGURED")
+        finnhub = [urlsplit(call.args[0].full_url) for call in self.network.call_args_list
+                   if urlsplit(call.args[0].full_url).hostname == "finnhub.io"]
+        self.assertEqual([parse_qs(url.query) for url in finnhub if url.path == "/api/v1/news"],
+                         [{"category": ["general"]}])
+        self.assertCountEqual([parse_qs(url.query) for url in finnhub if url.path == "/api/v1/company-news"], [
+            {"symbol": [symbol], "from": ["2026-11-25"], "to": [DAY]}
+            for symbol in ("NVDA", "MSFT", "JPM", "XOM", "PG", "NEE", "TSLA")
+        ])
+        self.assertEqual(len(finnhub), 8)
+        self.assertNotIn("synthetic-finnhub-token", str(self.snapshot(Market.US, "us_news")))
 
         snapshot = self.snapshot(Market.US, "apewisdom")
         captured = (NOW + timedelta(seconds=1)).isoformat()
@@ -164,6 +195,145 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(platforms["xhs"]["responses"][0]["reason"], "XHS_NOT_PROVIDED")
         self.assertFalse(self.snapshot_path(Market.CN, "xhs").exists())
 
+    def test_second_stocktwits_page_rate_limit_preserves_first_page(self):
+        first_page = b'{"cursor":{"more":true,"max":101},"messages":[{"id":101}]}'
+
+        def first_then_limited(request, timeout):
+            url = urlsplit(request.full_url)
+            if url.path.endswith("/SPY.json"):
+                return response(b'{"error":"limited"}', 429) if url.query else response(first_page)
+            return public_api_stub(request, timeout)
+
+        self.network.side_effect = first_then_limited
+        sleeper = Mock()
+        inputs = tuple(replace(feed, sleeper=sleeper) for feed in stocktwits_feeds(US_FEEDS["stocktwits"]))
+        with patch("emotion_index.integrations.capture.stocktwits_feeds", return_value=inputs):
+            receipt = self.platforms(self.capture(append=True, scope="social"))["stocktwits"]
+        sleeper.assert_called_once_with(0.3)
+        self.assertEqual(receipt["status"], "PARTIAL")
+        self.assertEqual([(row["source"], row["reason"]) for row in receipt["responses"][:2]],
+                         [("SPY", None), ("SPY", "RATE_LIMITED")])
+        urls = [call.args[0].full_url for call in self.network.call_args_list if "/SPY.json" in call.args[0].full_url]
+        self.assertEqual([urlsplit(url).query for url in urls], ["", "max=101"])
+        target = self.runtime / "data" / "raw" / "US" / receipt["snapshot"]
+        verified = load_available_responses(target, NOW)
+        self.assertEqual([row.body for row in verified if row.source == "SPY"], [first_page])
+        self.assertEqual(len(verified), 20)
+
+    def test_bluesky_pages_are_throttled_bounded_and_stop_at_empty_page(self):
+        feed = bluesky_feeds(US_FEEDS["bluesky"])[0]
+        full = lambda cursor: response(json.dumps({"feed": [{}], "cursor": cursor}).encode())
+        for third_page, count in ((full("still-more"), 3), (None, 2)):
+            with self.subTest(count=count):
+                self.network.reset_mock()
+                self.network.side_effect = [
+                    full("a+&="),
+                    full("next") if third_page is not None else response(b'{"feed":[],"cursor":"ignored"}'),
+                    third_page,
+                ]
+                sleeper = Mock()
+                pages = replace(feed, sleeper=sleeper).collect_responses(lambda: NOW)
+                self.assertEqual(len(pages), count)
+                self.assertEqual([call.args for call in sleeper.call_args_list], [(0.2,)] * (count - 1))
+                queries = [parse_qs(urlsplit(call.args[0].full_url).query)
+                           for call in self.network.call_args_list]
+                self.assertEqual([query.get("cursor") for query in queries], [None, ["a+&="], ["next"]][:count])
+                self.assertTrue(all(query["limit"] == ["100"] for query in queries))
+
+    def test_apewisdom_collects_three_pages_in_one_ranked_heat_signal(self):
+        def ape_pages(request, timeout):
+            url = urlsplit(request.full_url)
+            if url.hostname != "apewisdom.io":
+                return public_api_stub(request, timeout)
+            page = int(url.path.rsplit("/", 1)[1])
+            start = 1 + (page - 1) * 100
+            rows = [
+                {"ticker": "SMH" if rank == 1 else f"T{rank}", "rank": rank, "mentions": 10,
+                 "upvotes": 2, "mentions_24h_ago": 8}
+                for rank in range(start, start + 100)
+            ]
+            return response(json.dumps({"pages": 7, "current_page": page, "results": rows}).encode())
+
+        self.network.side_effect = ape_pages
+        self.capture(append=True, scope="social")
+        raw = self.runtime / "data" / "raw" / "US"
+        _, sectors = load_market_config(Market.US)
+        self.assertEqual(load_apewisdom_heat(raw, (NOW.date(),), NOW - timedelta(seconds=1), sectors)["ticker_count"], 0)
+        heat = load_apewisdom_heat(raw, (NOW.date(),), NOW, sectors)
+        self.assertEqual(heat["ticker_count"], 300)
+        self.assertEqual(heat["tickers"][0]["sector"], "TECH_GROWTH")
+        self.assertEqual(heat["tickers"][0]["mentions_change_24h"], 2)
+        self.assertEqual(heat["tickers"][-1]["rank"], 300)
+        self.assertEqual(heat["tickers"][-1]["available_at"], NOW.isoformat())
+        urls = [urlsplit(call.args[0].full_url).path for call in self.network.call_args_list
+                if urlsplit(call.args[0].full_url).hostname == "apewisdom.io"]
+        self.assertEqual(urls, [f"/api/v1.0/filter/all-stocks/page/{i}" for i in range(1, 4)])
+
+    def test_sina_pagination_and_public_flash_query_parameters(self):
+        def flash(request, timeout):
+            if request.full_url.startswith(SINA_URL + "?"):
+                return response(b'{"result":{"data":{"feed":{"list":[{}]}}}}')
+            return public_api_stub(request, timeout)
+
+        self.network.side_effect = flash
+        self.capture(Market.CN, scope="social")
+        urls = [urlsplit(call.args[0].full_url) for call in self.network.call_args_list]
+        self.assertEqual([parse_qs(url.query) for url in urls if url.hostname == urlsplit(SINA_URL).hostname], [
+            {"zhibo_id": ["152"], "page": [page], "page_size": ["50"]} for page in ("1", "2")
+        ])
+        self.assertEqual([parse_qs(url.query) for url in urls if url.hostname == urlsplit(WSCN_URL).hostname], [
+            {"channel": [channel], "client": ["pc"], "limit": ["50"]}
+            for channel in ("a-stock-channel", "global-channel")
+        ])
+        eastmoney = [parse_qs(url.query) for url in urls if url.hostname == urlsplit(EASTMONEY_URL).hostname]
+        self.assertEqual([(query["fastColumn"], query["pageSize"]) for query in eastmoney],
+                         [(["102"], ["50"]), (["103"], ["50"])])
+
+    def test_rsshub_defaults_and_legacy_multi_url_overrides(self):
+        base = "https://rsshub.invalid/prefix"
+        env = {
+            "EMOTION_INDEX_RSSHUB_BASE_URL": base + "/",
+            "EMOTION_INDEX_RSS_CN_CLS_URL": " https://feeds.invalid/1,\r\nhttps://feeds.invalid/2 ",
+            "EMOTION_INDEX_RSS_CN_CLS_COOKIE": "session=synthetic-cookie",
+        }
+        cn = rss_feeds(Market.CN, env)
+        self.assertEqual([(feed.source, feed.url) for feed in cn if feed.platform == "cls"],
+                         [("cls", "https://feeds.invalid/1"), ("cls:2", "https://feeds.invalid/2")])
+        self.assertTrue(all(feed.headers == (("Cookie", "session=synthetic-cookie"),)
+                            for feed in cn if feed.platform == "cls"))
+        self.assertEqual({feed.url.removeprefix(base) for feed in cn if feed.url.startswith(base)}, {
+            "/wallstreetcn/news/a-stock", "/wallstreetcn/hot", "/jin10", "/sina/news/roll", "/gelonghui/live", "/jisilu",
+        })
+        us = rss_feeds(Market.US, env)
+        self.assertEqual({feed.url.removeprefix(base) for feed in us if feed.url.startswith(base)}, {
+            "/wallstreetcn/live/global", "/wallstreetcn/live/us-stock", "/cls/telegraph", "/jin10",
+        })
+        self.assertEqual({feed.url for feed in us if feed.platform == "us_news"}, set(US_FEEDS["us_news_rss"].values()))
+
+    def test_feed_registry_rejects_invalid_bounds_uris_and_credentials(self):
+        path = self.runtime / "feeds.json"
+        for section, key, value in (
+            ("stocktwits", "max_pages", 0), ("bluesky", "limit", 101),
+            ("bluesky", "feeds", {"sample": "https://example.invalid"}), ("bluesky", "delay_seconds", -0.1),
+            ("us_news_rss", "sample", "https://example.invalid/feed?token=secret"),
+        ):
+            with self.subTest(section=section, key=key):
+                registry = load_feed_registry()
+                registry["US"][section][key] = value
+                path.write_text(json.dumps(registry), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Invalid feed registry configuration"):
+                    load_feed_registry(path)
+
+    def test_finnhub_anchor_requires_explicit_opt_in(self):
+        self.capture(scope="anchors", env={
+            "EMOTION_INDEX_FINNHUB_TOKEN": "synthetic-finnhub-token",
+            "EMOTION_INDEX_FINNHUB_SENTIMENT_ENABLED": "1",
+        })
+        responses = self.snapshot(Market.US, "us_anchor")["responses"]
+        finnhub = next(row for row in responses if row["source"] == "finnhub:SPY")
+        self.assertIsNone(finnhub["reason"])
+        self.assertNotIn("synthetic-finnhub-token", str(responses))
+
     def test_failures_remain_local_and_receipts_record_safe_reasons(self):
         def failures(request, timeout):
             url = urlsplit(request.full_url)
@@ -192,7 +362,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(us["bluesky"]["responses"][0]["reason"], "TIMEOUT")
         self.assertEqual(us["stocktwits"]["status"], "PARTIAL")
         self.assertEqual(us["stocktwits"]["responses"][1]["reason"], "INVALID_RESPONSE")
-        self.assertEqual(len(load_available_responses(self.snapshot_path(Market.US, "stocktwits"), NOW)), 5)
+        self.assertEqual(len(load_available_responses(self.snapshot_path(Market.US, "stocktwits"), NOW)), 19)
         self.assertEqual(us["us_anchor"]["responses"][-1]["reason"], "SOURCE_NOT_CONFIGURED")
         self.assertEqual(us["us_anchor"]["responses"][0]["reason"], "SOURCE_NOT_CONFIGURED")
         self.assertFalse(self.snapshot_path(Market.US, "bluesky").exists())
@@ -312,7 +482,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(document["schema_version"], 2)
         self.assertEqual(document["batch_id"], first.stem)
         self.assertEqual(document["fetched_at"], document["available_at"])
-        self.assertEqual(len(load_available_responses(first, NOW)), 5)
+        self.assertEqual(len(load_available_responses(first, NOW)), 19)
 
         self.network.side_effect = public_api_stub
         retried = self.platforms(self.capture(append=True, scope="social"))["stocktwits"]
@@ -320,7 +490,7 @@ class CaptureTests(unittest.TestCase):
         second = raw / retried["snapshot"]
         self.assertNotEqual(second, first)
         self.assertEqual(first.read_bytes(), original)
-        self.assertEqual(len(load_available_responses(second, NOW)), 6)
+        self.assertEqual(len(load_available_responses(second, NOW)), 20)
         self.assertFalse(self.snapshot_path(Market.US, "stocktwits").exists())
         self.assertCountEqual(iter_platform_snapshot_paths(raw, "stocktwits", NOW.date()), (first, second))
 

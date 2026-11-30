@@ -62,11 +62,12 @@ def feeds(env: Mapping[str, str]) -> tuple[Feed, ...]:
         for symbol in SYMBOLS
     )
     token = env.get("EMOTION_INDEX_FINNHUB_TOKEN", "").strip()
+    enabled = env.get("EMOTION_INDEX_FINNHUB_SENTIMENT_ENABLED") == "1" and bool(token)
     finnhub_url = "https://finnhub.io/api/v1/news-sentiment?" + urlencode({"symbol": "SPY"})
     return (
         Feed("us_anchor", "cnn_fear_and_greed", env.get("EMOTION_INDEX_CNN_FEAR_GREED_URL", "").strip(), _cnn),
         *yahoo,
         Feed("us_anchor", "cboe:^VIX", CBOE_VIX_URL, _cboe),
-        Feed("us_anchor", "finnhub:SPY", finnhub_url if token else "", _finnhub,
-             (("X-Finnhub-Token", token),) if token else ()),
+        Feed("us_anchor", "finnhub:SPY", finnhub_url if enabled else "", _finnhub,
+             (("X-Finnhub-Token", token),) if enabled else ()),
     )

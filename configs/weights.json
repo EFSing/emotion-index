@@ -1,19 +1,19 @@
 {
   "US": {
     "automatic": {
-      "apewisdom": 0.20,
+      "stocktwits": 0.25,
+      "us_news": 0.25,
       "bluesky": 0.20,
-      "stocktwits": 0.20,
-      "xueqiu": 0.20,
-      "chinese_news": 0.20
+      "chinese_news": 0.15,
+      "xueqiu": 0.15
     },
     "xhs_weight": 0.30
   },
   "CN": {
     "automatic": {
-      "xueqiu": 0.35,
-      "cls": 0.35,
-      "chinese_news": 0.20,
+      "cls": 0.30,
+      "chinese_news": 0.35,
+      "xueqiu": 0.25,
       "jisilu": 0.10
     },
     "xhs_weight": 0.40

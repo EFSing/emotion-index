@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from http.client import HTTPException
+from math import isfinite
+from time import sleep
 from typing import Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -33,6 +35,9 @@ class Feed:
     validate: Callable[[bytes], str | None]
     headers: tuple[tuple[str, str], ...] = ()
     xueqiu: bool = False
+
+    def collect_responses(self, now: Callable[[], datetime]) -> tuple[Response, ...]:
+        return (self.collect(now),)
 
     def collect(self, now: Callable[[], datetime]) -> Response:
         if not self.url:
@@ -105,8 +110,54 @@ class Feed:
         )
 
 
-def json_list(field: str) -> Callable[[bytes], None]:
+@dataclass(frozen=True, kw_only=True)
+class PaginatedFeed(Feed):
+    max_pages: int
+    next_url: Callable[[str, bytes], str | None]
+    delay_seconds: float = 0.0
+    sleeper: Callable[[float], None] = sleep
+
+    def __post_init__(self) -> None:
+        if type(self.max_pages) is not int or self.max_pages < 1:
+            raise ValueError("max_pages must be a positive integer")
+        if not isfinite(self.delay_seconds) or self.delay_seconds < 0:
+            raise ValueError("delay_seconds must be finite and non-negative")
+
+    def collect_responses(self, now: Callable[[], datetime]) -> tuple[Response, ...]:
+        responses = []
+        seen = set()
+        url = self.url
+        for page in range(self.max_pages):
+            if page and self.delay_seconds:
+                self.sleeper(self.delay_seconds)
+            seen.add(url)
+            response = replace(self, url=url).collect(now)
+            responses.append(response)
+            if response.reason is not None or not response.body or page + 1 == self.max_pages:
+                break
+            url = self.next_url(url, response.body)
+            if not url or url in seen:
+                break
+        return tuple(responses)
+
+
+def with_query(url: str, **params: str | int) -> str:
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query.update(params)
+    return parts._replace(query=urlencode(query)).geturl()
+
+
+def read_json_rows(body: bytes, *fields: str) -> list:
+    rows = json.loads(body)
+    for field in fields:
+        rows = rows[field]
+    if not isinstance(rows, list):
+        raise ValueError("expected a JSON list")
+    return rows
+
+
+def json_list(*fields: str) -> Callable[[bytes], None]:
     def validate(body: bytes) -> None:
-        if not isinstance(json.loads(body)[field], list):
-            raise ValueError(f"{field} must be a list")
+        read_json_rows(body, *fields)
     return validate

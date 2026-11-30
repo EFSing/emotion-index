@@ -20,6 +20,9 @@ from emotion_index.integrations.file_lock import file_lock
 from emotion_index.integrations.providers.apewisdom import feeds as apewisdom_feeds
 from emotion_index.integrations.providers.bluesky import feeds as bluesky_feeds
 from emotion_index.integrations.providers.cn_anchor import feeds as cn_anchor_feeds
+from emotion_index.integrations.providers.cn_flash import feeds as cn_flash_feeds
+from emotion_index.integrations.providers.feed_registry import load_feed_registry
+from emotion_index.integrations.providers.finnhub_news import feeds as finnhub_news_feeds
 from emotion_index.integrations.providers.http import XUEQIU_UNAUTHORIZED, Feed, Response
 from emotion_index.integrations.providers.rss_feeds import feeds as rss_feeds
 from emotion_index.integrations.providers.stocktwits import feeds as stocktwits_feeds
@@ -221,7 +224,7 @@ def _capture_platform(
             return {**summary, "status": "REUSED", "snapshot": relative.as_posix(), "responses": existing}
 
     responses = (collect_xhs(runtime / "inbox" / "xhs", market, now) if platform == "xhs"
-                 else tuple(feed.collect(now) for feed in inputs))
+                 else tuple(response for feed in inputs for response in feed.collect_responses(now)))
     entries = [_encode_response(response) for response in responses]
     observed = [response.fetched_at for response in responses if response.body is not None]
     fetched_at = max(observed, default=None)
@@ -274,9 +277,16 @@ def capture_market(
     output = runtime / "data" / "raw" / market.value
     feeds = ()
     if scope != "anchors":
-        feeds = rss_feeds(market, config)
+        registry = load_feed_registry()[market.value]
+        feeds = rss_feeds(market, config, registry)
         if market is Market.US:
-            feeds = (*apewisdom_feeds(), *bluesky_feeds(), *stocktwits_feeds(), *feeds)
+            feeds = (
+                *apewisdom_feeds(registry["apewisdom"]), *bluesky_feeds(registry["bluesky"]),
+                *stocktwits_feeds(registry["stocktwits"]), *feeds,
+                *finnhub_news_feeds(registry["finnhub_news"], config, started_at.date()),
+            )
+        else:
+            feeds = (*feeds, *cn_flash_feeds(registry["cn_flash"]))
     if scope != "social":
         anchors = us_anchor_feeds(config) if market is Market.US else cn_anchor_feeds()
         feeds = (*feeds, *anchors)

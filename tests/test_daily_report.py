@@ -26,6 +26,8 @@ from emotion_index.integrations.deepseek_client import DeepSeekClient
 from emotion_index.integrations.frozen_anchors import load_market_anchors
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import BARK_FLAGS, notify_report
+from emotion_index.integrations.providers.cn_flash import EASTMONEY_URL, SINA_URL, WSCN_URL
+from emotion_index.integrations.providers.feed_registry import load_feed_registry
 from emotion_index.integrations.providers.http import XUEQIU_UNAUTHORIZED
 from emotion_index.integrations.storage import atomic_publish_bytes
 from emotion_index.reporting.html_report import render_daily_html
@@ -48,6 +50,7 @@ SMTP_ENV = {
     "EMOTION_INDEX_SMTP_PASSWORD": "fixture-smtp-password",
 }
 BARK_ENV = {"EMOTION_INDEX_BARK_KEY": "fixture-bark-key", "EMOTION_INDEX_BARK_URL": "https://bark.invalid"}
+US_RSS = frozenset(load_feed_registry()["US"]["us_news_rss"].values())
 
 
 def prior_sessions(length):
@@ -148,7 +151,17 @@ class DailyReportTests(unittest.TestCase):
         if url.hostname == "api.stocktwits.com":
             return json_response({"messages": []})
         if url.hostname == "apewisdom.io":
-            return json_response({"results": []})
+            return json_response({"pages": 1, "results": [{"rank": 1, "ticker": "QQQ", "mentions": 14, "upvotes": 3}]})
+        if request.full_url in US_RSS:
+            stream = io.BytesIO(b"<rss><channel/></rss>")
+            stream.code = 200
+            return stream
+        if request.full_url.startswith(WSCN_URL + "?"):
+            return json_response({"data": {"items": []}})
+        if request.full_url.startswith(SINA_URL + "?"):
+            return json_response({"result": {"data": {"feed": {"list": []}}}})
+        if request.full_url.startswith(EASTMONEY_URL + "?"):
+            return json_response({"data": {"fastNewsList": []}})
         if url.hostname == "cnn-fixture.invalid":
             return json_response({"fear_and_greed": {"score": 30, "timestamp": US_CAPTURE.isoformat()}})
         if url.hostname == "cdn-api.cboe.com":
@@ -286,6 +299,9 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(us["audit"]["scoring"]["cache_hits"], 10)
         self.assertEqual(self.deepseek.call_count, 1)
         self.assertEqual(us["post_count"], 10)
+        self.assertEqual(us["audit"]["apewisdom_heat"]["ticker_count"], 1)
+        self.assertEqual(us["audit"]["apewisdom_heat"]["tickers"][0]["ticker"], "QQQ")
+        self.assertNotIn("apewisdom", us["audit"]["scoring"]["sources"])
         self.assertEqual(us["text_emotion_index"], 95)
         self.assertLess(us["market_anchor"]["anchor_score"], 45)
         self.assertEqual(us["volume_baseline_days"], 20)
@@ -307,6 +323,7 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(self.deepseek.call_count, 4)
         self.assertEqual(cn["cutoff_at"], cn_receipt["finished_at"])
         self.assertEqual(cn["scoring_mode"], "DEGRADED_LEXICON")
+        self.assertEqual(cn["audit"]["apewisdom_heat"]["status"], "NOT_APPLICABLE")
         self.assertEqual(cn["volume_flag"], "WARMUP")
         self.assertIsNone(cn["volume_zscore_20d"])
         self.assertEqual(cn["post_count"], 1)

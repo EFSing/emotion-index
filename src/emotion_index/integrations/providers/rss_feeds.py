@@ -4,14 +4,8 @@ from typing import Mapping
 from xml.etree import ElementTree
 
 from emotion_index.domain.market import Market
+from emotion_index.integrations.providers.feed_registry import load_feed_registry, rss_routes
 from emotion_index.integrations.providers.http import Feed
-
-COMMON_ROUTES = (
-    ("xueqiu", "xueqiu"),
-    ("xueqiu", "xueqiu_user"),
-    ("chinese_news", "wallstreetcn"),
-    ("chinese_news", "jin10"),
-)
 
 
 def _validate(body: bytes) -> str | None:
@@ -29,17 +23,18 @@ def _validate(body: bytes) -> str | None:
     return "INVALID_FEED"
 
 
-def feeds(market: Market, env: Mapping[str, str]) -> tuple[Feed, ...]:
-    routes = COMMON_ROUTES
-    if market is Market.US:
-        routes += (("chinese_news", "cls"),)
-    else:
-        routes += (("cls", "cls"), ("chinese_news", "sina"), ("jisilu", "jisilu"))
-    result = []
-    for platform, source in routes:
-        prefix = f"EMOTION_INDEX_RSS_{market.value}_{source.upper()}"
-        cookie = env.get(f"{prefix}_COOKIE")
+def feeds(market: Market, env: Mapping[str, str], config: dict | None = None) -> tuple[Feed, ...]:
+    if config is None:
+        config = load_feed_registry()[market.value]
+    result = [Feed("us_news", name, url, _validate) for name, url in config.get("us_news_rss", {}).items()]
+    for source, url, cookie in rss_routes(market, config["rsshub_default_paths"], env):
+        name = source.partition(":")[0]
+        if name in {"xueqiu", "xueqiu_user"}:
+            platform = "xueqiu"
+        elif market is Market.CN and name in {"cls", "jisilu"}:
+            platform = name
+        else:
+            platform = "chinese_news"
         headers = (("Cookie", cookie),) if cookie else ()
-        result.append(Feed(platform, source, env.get(f"{prefix}_URL", "").strip(), _validate, headers,
-                           xueqiu=platform == "xueqiu"))
+        result.append(Feed(platform, source, url, _validate, headers, xueqiu=platform == "xueqiu"))
     return tuple(result)

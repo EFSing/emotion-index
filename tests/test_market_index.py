@@ -108,8 +108,8 @@ class MarketIndexTests(unittest.TestCase):
             PostSentiment(auxiliary, -1, EmotionState.ANXIOUS),
         )
         text = self.text_snapshot(Market.CN, (primary, auxiliary), scores).buckets[0]
-        self.assertAlmostEqual(dict(text.effective_weights)["xueqiu"], 0.35 / 0.45)
-        self.assertAlmostEqual(text.text_emotion_index, 100 * 0.35 / 0.45)
+        self.assertAlmostEqual(dict(text.effective_weights)["xueqiu"], 0.25 / 0.35)
+        self.assertAlmostEqual(text.text_emotion_index, 100 * 0.25 / 0.35)
         self.assertEqual(set(text.missing_automatic_platforms), {"cls", "chinese_news"})
         self.assertEqual(text.flags, (TextFlag.XHS_NOT_PROVIDED,))
 
@@ -121,8 +121,8 @@ class MarketIndexTests(unittest.TestCase):
 
         xhs_score = PostSentiment(xhs, -1, EmotionState.PANIC_CAPITULATION)
         calibrated = self.text_snapshot(Market.CN, (primary, auxiliary, xhs), (*scores, xhs_score)).buckets[0]
-        self.assertAlmostEqual(dict(calibrated.effective_weights)["xueqiu"], 0.6 * 0.35 / 0.45)
-        self.assertAlmostEqual(dict(calibrated.effective_weights)["jisilu"], 0.6 * 0.10 / 0.45)
+        self.assertAlmostEqual(dict(calibrated.effective_weights)["xueqiu"], 0.6 * 0.25 / 0.35)
+        self.assertAlmostEqual(dict(calibrated.effective_weights)["jisilu"], 0.6 * 0.10 / 0.35)
         self.assertEqual(dict(calibrated.effective_weights)["xhs"], 0.4)
 
         xhs_only = self.text_snapshot(Market.CN, (xhs,), (xhs_score,)).buckets[0]
@@ -179,10 +179,23 @@ class MarketIndexTests(unittest.TestCase):
         )
         broad = self.text_snapshot(Market.US, (popular, quiet, other), scores).buckets[0]
         bluesky_polarity = log1p(100) / (2 + log1p(100))
-        self.assertEqual(dict(broad.effective_weights), {"bluesky": 0.5, "stocktwits": 0.5})
-        self.assertAlmostEqual(broad.text_emotion_index, (1 + (bluesky_polarity - 1) / 2) * 50)
+        self.assertEqual(dict(broad.effective_weights), {"bluesky": 0.20 / 0.45, "stocktwits": 0.25 / 0.45})
+        self.assertAlmostEqual(broad.text_emotion_index, (1 + (0.20 * bluesky_polarity - 0.25) / 0.45) * 50)
         self.assertEqual(broad.euphoria_ratio, 1 / 3)
         self.assertEqual(broad.panic_ratio, 1 / 3)
+
+    def test_pr6_market_weights_and_stocktwits_label_domain(self):
+        self.assertEqual(dict(self.weights[Market.US].automatic), {
+            "stocktwits": 0.25, "us_news": 0.25, "bluesky": 0.20, "chinese_news": 0.15, "xueqiu": 0.15,
+        })
+        self.assertEqual(dict(self.weights[Market.CN].automatic), {
+            "cls": 0.30, "chinese_news": 0.35, "xueqiu": 0.25, "jisilu": 0.10,
+        })
+        self.assertEqual((self.weights[Market.US].xhs_weight, self.weights[Market.CN].xhs_weight), (0.30, 0.40))
+        post = self.post(Market.US, "stocktwits", "fixture").post
+        self.assertIsNone(post.native_sentiment)
+        with self.assertRaisesRegex(ValueError, "native_sentiment"):
+            replace(post, native_sentiment="Neutral")
 
     def test_volume_uses_latest_twenty_same_market_days_and_visible_anchors(self):
         posts = tuple(self.post(Market.US, "bluesky", str(i), ("XLK",)) for i in range(4))

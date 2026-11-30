@@ -54,7 +54,8 @@ def _build_summary(
     anchors = build_market_anchors(market, day, cutoff_at, series, cnn)
     history = ledger.read_history(before=day, cutoff_at=cutoff_at)[-20:]
     observations = tuple(observation for entry in history for observation in entry.volume_observations())
-    scoring_audit = scored.document["audit"]
+    scoring_audit = scored.document["audit"].copy()
+    heat = scoring_audit.pop("apewisdom_heat")
     volume_observed = any(
         scored.audit.window.window_start <= parse_utc_timestamp(source["first_usable_at"], "first_usable_at") <= cutoff_at
         for source in scoring_audit["sources"].values() if "first_usable_at" in source
@@ -65,7 +66,7 @@ def _build_summary(
         receipt for receipt in receipts if receipt.finished_at <= cutoff_at and receipt.checked_xueqiu
     ]
     capture_flags = eligible_receipts[-1].flags if eligible_receipts else ()
-    audit_json = json.dumps({"scoring": scoring_audit, "anchor": anchor_audit}, allow_nan=False)
+    audit_json = json.dumps({"scoring": scoring_audit, "anchor": anchor_audit, "apewisdom_heat": heat}, allow_nan=False)
     return daily_summary(snapshot, history, audit_json, capture_flags)
 
 

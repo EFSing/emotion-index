@@ -15,7 +15,7 @@ from emotion_index.integrations.deepseek_client import (
     DeepSeekScore, DeepSeekUnavailable,
 )
 from emotion_index.integrations.frozen_posts import (
-    latest_capture_date, load_market_config, load_market_posts, utc_date_span,
+    latest_capture_date, load_apewisdom_heat, load_market_config, load_market_posts, utc_date_span,
 )
 from emotion_index.integrations.score_cache import ScoreCache, content_hash, normalize_text
 from emotion_index.sentiment.bilingual_lexicon import MODEL_NAME as LEXICON_MODEL
@@ -226,6 +226,7 @@ def collect_market_scores(
         records.append({
             "platform": item.post.platform, "post_id": item.post.post_id,
             "published_at": item.post.published_at.isoformat(), "available_at": item.post.available_at.isoformat(),
+            "native_sentiment": item.post.native_sentiment,
             "routed_sector": item.sector.value,
             "scoring_mode": DEEPSEEK_MODE if score is not None else LEXICON_MODE,
             "cache_hit": key in cache_hits, "polarity": sentiment.polarity,
@@ -251,6 +252,9 @@ def collect_market_scores(
             "degraded_posts": degraded, "late_unavailable_count": audit.late_unavailable_count,
             "out_of_window_count": audit.out_of_window_count, "duplicate_posts": len(posts) - len(unique_posts),
             "sources": sources,
+            "apewisdom_heat": load_apewisdom_heat(
+                raw_market, load_days, cutoff_at, sectors, window_start=window.window_start,
+            ),
         },
     }
     return ScoreRun(audit, weights, tuple(sentiments), document)

@@ -22,8 +22,10 @@
 | --- | --- |
 | `DEEPSEEK_API_KEY`、`EMOTION_INDEX_DEEPSEEK_HOLIDAYS` | DeepSeek 凭证及中国法定节假日，后者使用逗号分隔的 ISO 日期 |
 | `EMOTION_INDEX_CN_MARKET_HOLIDAYS`、`EMOTION_INDEX_US_MARKET_HOLIDAYS` | 两个交易所的额外休市日，使用逗号分隔的 ISO 日期 |
-| `EMOTION_INDEX_RSS_<US或CN>_<来源>_URL`、对应的 `_COOKIE` | RSS/RSSHub 地址及可选认证。来源键包括 `XUEQIU`、`XUEQIU_USER`、`CLS`、`WALLSTREETCN`、`JIN10`，以及 CN 的 `SINA`、`JISILU` |
-| `EMOTION_INDEX_FINNHUB_TOKEN` | 可选 Finnhub 采集凭证 |
+| `EMOTION_INDEX_RSSHUB_BASE_URL` | 可选的自托管 RSSHub 基址，启用 `configs/feeds.json` 中的各市场默认路由 |
+| `EMOTION_INDEX_RSS_<US或CN>_<来源>_URL`、对应的 `_COOKIE` | 显式 RSS/RSSHub 地址及可选认证。URL 用逗号或换行分隔，可覆盖对应的默认路由。来源键包括 `XUEQIU`、`XUEQIU_USER`、`CLS`、`WALLSTREETCN`、`JIN10`，以及 CN 的 `SINA`、`GELONGHUI`、`JISILU` |
+| `EMOTION_INDEX_FINNHUB_TOKEN` | 可选，启用 Finnhub 免费市场与公司新闻 |
+| `EMOTION_INDEX_FINNHUB_SENTIMENT_ENABLED` | 可选，具有接口权限时设为 `1` 请求 `news-sentiment` |
 | `EMOTION_INDEX_CNN_FEAR_GREED_URL` | 可选的获授权 CNN 恐慌与贪婪指数 JSON 地址。返回 `fear_and_greed.score` 和带时区的 `fear_and_greed.timestamp`。留空时不发起请求 |
 | `EMOTION_INDEX_SMTP_HOST`、`EMOTION_INDEX_SMTP_FROM`、`EMOTION_INDEX_SMTP_TO` | SMTP 主机、发件邮箱、逗号分隔的收件邮箱。留空 HOST 可关闭邮件 |
 | `EMOTION_INDEX_SMTP_TLS`、`EMOTION_INDEX_SMTP_PORT`、`EMOTION_INDEX_SMTP_USER`、`EMOTION_INDEX_SMTP_PASSWORD` | 默认 `starttls` / 587，支持 `ssl` / 465。启用认证时同时设置用户名和密码 |

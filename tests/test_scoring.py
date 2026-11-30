@@ -351,13 +351,16 @@ class ScoringTests(unittest.TestCase):
             {"post_id": "xhs-1", "text": "小盘股看空", "tickers": ["IWM"],
              "published_at": "2026-11-27T07:10:00Z", "available_at": "2026-11-27T07:15:00Z"},
         ]}))
-        self.freeze("apewisdom", ("all-stocks", early, {"results": [{"ticker": "SMH", "mentions": "80"}]}))
+        self.freeze("apewisdom", ("all-stocks", early, {
+            "results": [{"ticker": "SMH", "rank": 1, "mentions": 80, "upvotes": 15}],
+        }))
         result = self.score(cutoff_at=CAPTURED)
         self.assertEqual(result["audit"]["out_of_window_count"], 1)
         self.assertEqual(result["audit"]["late_unavailable_count"], 1)
         self.assertEqual(result["audit"]["duplicate_posts"], 1)
         self.assertEqual(result["audit"]["sources"]["bluesky"]["invalid_rows"], 1)
-        self.assertEqual(result["audit"]["sources"]["apewisdom"]["status"], "AGGREGATE_ONLY")
+        self.assertNotIn("apewisdom", result["audit"]["sources"])
+        self.assertEqual(result["audit"]["apewisdom_heat"]["tickers"][0]["mentions"], 80)
         by_id = {row["post_id"]: row for row in result["scores"]}
         self.assertEqual(set(by_id), {"at://did:example/post/1", "200", "rss-1", "atom-1", "xhs-1"})
         self.assertEqual(by_id["200"]["routed_sector"], "DEFENSIVE_DIVIDEND")
@@ -367,6 +370,108 @@ class ScoringTests(unittest.TestCase):
         sent = {post["text"] for post in input_posts(self.network.call_args.args[0])}
         self.assertIn("original bullish $SMH", sent)
         self.assertNotIn("later revision", sent)
+
+    def test_native_stocktwits_labels_use_the_first_visible_observation(self):
+        early = CAPTURED - timedelta(seconds=1)
+        item = {"created_at": early.isoformat(), "body": "$TSLA sentiment fixture"}
+        self.freeze("stocktwits", ("TSLA", early, {"messages": [
+            {**item, "id": 1, "entities": {"sentiment": {"basic": "Bullish"}}},
+            {**item, "id": 2, "entities": {"sentiment": {"basic": "Bearish"}}},
+            {**item, "id": 3, "entities": {"sentiment": {"basic": "Unknown"}}},
+            {**item, "id": 4},
+        ]}))
+        self.freeze("stocktwits", ("TSLA", CAPTURED, {"messages": [
+            {**item, "id": 1, "entities": {"sentiment": {"basic": "Bearish"}}},
+        ]}), append=True)
+        result = self.score(cutoff_at=CAPTURED)
+        self.assertEqual({row["post_id"]: row["native_sentiment"] for row in result["scores"]}, {
+            "1": "BULLISH", "2": "BEARISH", "3": None, "4": None,
+        })
+        self.assertEqual(result["audit"]["duplicate_posts"], 1)
+        self.assertEqual(result["audit"]["submitted_texts"], 1)
+
+    def test_bluesky_market_terms_and_large_caps_are_retained(self):
+        self.freeze("bluesky", ("feed:stock_market", CAPTURED, {"feed": [
+            {"post": self.bluesky(1, "AMZN reported quarterly results")},
+            {"post": self.bluesky(2, "I am watching $goog")},
+            {"post": self.bluesky(3, "Expecting two rate cuts")},
+            {"post": self.bluesky(4, "Unrelated discussion")},
+        ]}))
+        result = self.score(cutoff_at=CAPTURED)
+        self.assertEqual({row["post_id"] for row in result["scores"]},
+                         {self.bluesky(number)["uri"] for number in (1, 2, 3)})
+
+    def test_investing_stocks_rss_uses_source_specific_utc_publication_time(self):
+        body = b"""<rss><channel>
+            <item><guid>stocks-1</guid><title>Market update</title><pubDate>2026-11-27 07:30:00</pubDate></item>
+            <item><guid>stocks-2</guid><title>Future update</title><pubDate>2026-11-27 08:01:00</pubDate></item>
+        </channel></rss>"""
+        self.freeze("us_news", ("investing_stocks", CAPTURED, body), ("cnbc_markets", CAPTURED, body))
+        result = self.score(cutoff_at=CAPTURED)
+        post, = result["scores"]
+        self.assertEqual(post["post_id"], "stocks-1")
+        self.assertEqual(post["published_at"], "2026-11-27T07:30:00+00:00")
+        self.assertEqual(result["audit"]["sources"]["us_news"]["invalid_rows"], 3)
+
+    def test_finnhub_and_direct_cn_news_produce_point_in_time_posts(self):
+        published = CAPTURED - timedelta(minutes=30)
+        unix_time = int(published.timestamp())
+        self.freeze("us_news",
+                    ("finnhub_news:general", CAPTURED, [
+                        {"id": 21, "datetime": unix_time, "headline": "<b>Markets rise</b>", "summary": "New data",
+                         "source": "Synthetic wire", "url": "https://wire.invalid/21"},
+                        {"id": 22, "datetime": int(CAPTURED.timestamp()) + 1, "headline": "Future"},
+                    ]),
+                    ("finnhub_news:NVDA", CAPTURED, [
+                        {"id": 23, "datetime": unix_time, "headline": "Company report", "related": "NVDA"},
+                    ]))
+        us = self.score(cutoff_at=CAPTURED)
+        self.assertEqual({row["post_id"]: row["routed_sector"] for row in us["scores"]},
+                         {"https://wire.invalid/21": "BROAD_MARKET", "finnhub:23": "TECH_GROWTH"})
+        self.assertEqual(us["audit"]["sources"]["us_news"]["invalid_rows"], 1)
+        self.assertIn("Markets rise New data", {item["text"] for item in input_posts(self.network.call_args.args[0])})
+
+        cn_time = "2026-11-27 15:30:00"
+        wscn = {"id": 1, "display_time": unix_time, "title": "见闻", "content_text": "A股走强"}
+        self.freeze("chinese_news",
+                    ("wscn_live:a-stock-channel", CAPTURED, {"data": {"items": [wscn]}}),
+                    ("wscn_live:global-channel", CAPTURED, {"data": {"items": [wscn]}}),
+                    ("sina_zhibo:152", CAPTURED, {"result": {"data": {"feed": {"list": [
+                        {"id": 1, "rich_text": "<p>新浪快讯</p>", "create_time": cn_time},
+                        {"id": 2, "rich_text": "缺少发布时间"},
+                    ]}}}}),
+                    ("eastmoney_flash:102", CAPTURED, {"data": {"fastNewsList": [
+                        {"code": "1", "title": "东方财富快讯", "summary": "指数上涨", "showTime": cn_time},
+                    ]}}), market=Market.CN, append=True)
+        cn = self.score(Market.CN, cutoff_at=CAPTURED)
+        self.assertEqual({row["post_id"] for row in cn["scores"]}, {"wscn:1", "sina:1", "eastmoney:1"})
+        self.assertTrue(all(row["platform"] == "chinese_news" and row["published_at"] == published.isoformat()
+                            and row["available_at"] == CAPTURED.isoformat() for row in cn["scores"]))
+        self.assertEqual(cn["audit"]["duplicate_posts"], 1)
+        self.assertEqual(cn["audit"]["sources"]["chinese_news"]["invalid_rows"], 1)
+
+    def test_apewisdom_uses_latest_verified_batch_without_combining_rankings(self):
+        def row(ticker, rank=1, mentions=5):
+            return {"ticker": ticker, "rank": rank, "mentions": mentions, "upvotes": 2}
+
+        early = CAPTURED - timedelta(minutes=5)
+        latest = CAPTURED - timedelta(minutes=3)
+        self.freeze("apewisdom", ("all-stocks", early, {"results": [row("SPY"), row("XLF", 2)]}))
+        self.freeze("apewisdom", ("all-stocks", latest, {"results": [row("XLU")]}),
+                    ("all-stocks", latest, {"results": [row("XLU", 2, 99), row("IWM", 3)]}), append=True)
+        self.freeze("apewisdom", ("all-stocks", CAPTURED - timedelta(minutes=1), {"results": [row("SMH")]}),
+                    ("all-stocks", CAPTURED + timedelta(minutes=1), {"results": [row("QQQ", 2)]}), append=True)
+        corrupt = self.freeze("apewisdom", ("all-stocks", CAPTURED, {"results": [row("QQQ")]}), append=True)
+        document = json.loads(corrupt.read_bytes())
+        document["responses"][0]["sha256"] = "0" * 64
+        corrupt.write_text(json.dumps(document), encoding="utf-8")
+        result = self.score(cutoff_at=CAPTURED)
+        heat = result["audit"]["apewisdom_heat"]
+        self.assertEqual(heat["fetched_at"], latest.isoformat())
+        self.assertEqual([(item["ticker"], item["mentions"]) for item in heat["tickers"]],
+                         [("XLU", 5), ("IWM", 5)])
+        self.assertEqual(result["scoring_mode"], "NO_POSTS")
+        self.network.assert_not_called()
 
     def test_invalid_identity_or_hash_is_rejected_before_http(self):
         path = self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [self.bluesky(1)]}))
@@ -456,11 +561,8 @@ class ScoringTests(unittest.TestCase):
             counts[row["platform"]] = counts.get(row["platform"], 0) + 1
             self.assertIs(type(row["emotion_state"]), str)
             self.assertIs(type(row["sector"]), str)
-        # xueqiu only has 5 posts; its unused 5 slots redistribute equally between bluesky and chinese_news.
-        self.assertEqual(counts["xueqiu"], 5)
-        self.assertGreaterEqual(counts["chinese_news"], 12)
-        self.assertGreaterEqual(counts["bluesky"], 12)
-        self.assertEqual(sum(counts.values()), 30)
+        # The five Xueqiu posts leave 25 slots to distribute using the active platform weights.
+        self.assertEqual(counts, {"xueqiu": 5, "chinese_news": 10, "bluesky": 15})
 
         # CN market with abundant high-like XHS posts must still keep automatic RSS sources in Top N.
         self.freeze("xhs", ("cn.json", CAPTURED, {"market": "CN", "posts": [
