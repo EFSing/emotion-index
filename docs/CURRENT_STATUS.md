@@ -58,12 +58,12 @@
 - `score` 与 `report` 的每日每市场配额按 `--daily-limit`、`EMOTION_INDEX_DAILY_LIMIT`、默认 `300` 的顺序取值。同平台同文先折叠为代表，打分后共享结果。默认配额下四个风格板块各预留 20 条，剩余槽位按平台有效权重分配。
 - 日报 `audit.scoring` 新增 `sector_pre_routed_counts`、`deduplicated_same_text_count` 和 `native_sentiment_counts`。离线验收覆盖中英文路由冲突、小配额保底、同文缓存复用和配额耗尽。
 
-## V2.1 PR-8 研究导出与隔离回溯（离线验收通过，待合并）
+## V2.1 PR-8 研究导出与隔离回溯（已合入 `main`）
 
 - `export` 从已校验快照、实盘评分缓存和已发布日报刷新五张 `POINT_IN_TIME_VERIFIED` 宽表。研究输出随 Google Drive 归档，排除 SQLite sidecar。
 - `backfill` 支持双市场历史日线和免费公开新闻及讨论。原始响应和 DeepSeek 结果缓存位于 `.runtime/data/research_backfill/<market>/`，研究分析库强制标记 `POST_HOC_UNVERIFIED`。默认词典评分，DeepSeek 模式共用谷值门禁与计费日的每市场配额。
-- 离线回归覆盖五表刷新、超额帖子、截止时刻、双向来源隔离、源适配与部分限流、SQLite 约束、DeepSeek 网关和共用配额。
+- 离线回归覆盖五表刷新、超额帖子、发布时间下界和截止时刻、日线与 GDELT 情绪时间线主键去重、双向来源隔离、源适配与部分限流、SQLite 约束、DeepSeek 门禁和共用配额。
 
 ## 当前所处阶段与待推进事项
 
-- 当前阶段为 `V2_1_PR_8_OFFLINE_ACCEPTED`。合并 PR-8 后进行工作日实盘干跑，核验公开源与归档连通性，并启用 VPS 盘中与收盘 systemd 定时任务。
+- 当前阶段为 `V2_1_PR_8_MERGED`，V2.1 代码交付完成。接下来在工作日实盘干跑，核验公开源与归档连通性，再启用 VPS 盘中与收盘 systemd 定时任务。
