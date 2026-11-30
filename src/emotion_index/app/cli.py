@@ -7,7 +7,9 @@ import json
 from datetime import date, datetime
 from pathlib import Path
 
+from emotion_index.app.backfill import backfill_history
 from emotion_index.app.daily_report import deliver_report, report_market
+from emotion_index.app.research_export import export_research
 from emotion_index.app.scoring import score_market
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import parse_utc_timestamp
@@ -88,6 +90,22 @@ def main(argv: list[str] | None = None) -> int:
     report_parser.add_argument("--dry-run", action="store_true", help="Preview rclone transfers and skip notifications")
     report_parser.add_argument("--prune-raw", action="store_true", help="Keep 60 days of raw data after successful sync")
 
+    export_parser = subparsers.add_parser("export", help="Export verified live research data without scoring")
+    export_parser.add_argument("--market", choices=[market.value for market in Market], required=True)
+    export_parser.add_argument("--start", type=date.fromisoformat, help="Inclusive first UTC capture date")
+    export_parser.add_argument("--end", type=date.fromisoformat, help="Inclusive last UTC capture date")
+    export_parser.add_argument("--format", choices=("sqlite", "jsonl", "both"), default="sqlite")
+
+    backfill_parser = subparsers.add_parser("backfill", help="Collect isolated post-hoc historical research data")
+    backfill_parser.add_argument("--market", choices=[market.value for market in Market], required=True)
+    backfill_parser.add_argument("--start", type=date.fromisoformat, required=True, help="Inclusive start date")
+    backfill_parser.add_argument("--end", type=date.fromisoformat, required=True, help="Inclusive end date")
+    backfill_parser.add_argument("--score-mode", choices=("none", "lexicon", "deepseek"), default="lexicon")
+    backfill_parser.add_argument("--max-posts-per-day", type=int, default=100,
+                                 help="Limit unique scored texts per UTC research date (default 100)")
+    backfill_parser.add_argument("--allow-peak", action="store_true", help="Allow DeepSeek requests during peak hours")
+    backfill_parser.add_argument("--include-bluesky", action="store_true", help="Include bounded US public feed pages")
+
     args = parser.parse_args(argv)
     if args.command == "smoke":
         run_smoke(args.fixture, args.output_dir)
@@ -130,6 +148,23 @@ def main(argv: list[str] | None = None) -> int:
             deliver_report(report, notify=args.notify, sync=args.sync, dry_run=args.dry_run, prune_raw=args.prune_raw)
         except (OSError, ValueError) as error:
             report_parser.exit(2, f"{report_parser.prog}: {error}\n")
+        return 0
+    if args.command in {"export", "backfill"}:
+        try:
+            market = Market(args.market)
+            if args.command == "export":
+                paths = export_research(market, start=args.start, end=args.end, output_format=args.format)
+            else:
+                paths = backfill_history(
+                    market, start=args.start, end=args.end, score_mode=args.score_mode,
+                    max_posts_per_day=args.max_posts_per_day, allow_peak=args.allow_peak,
+                    include_bluesky=args.include_bluesky,
+                )
+        except (OSError, ValueError) as error:
+            command_parser = export_parser if args.command == "export" else backfill_parser
+            command_parser.exit(2, f"{command_parser.prog}: {error}\n")
+        for path in paths:
+            print(path)
         return 0
     return 1
 

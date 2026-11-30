@@ -41,10 +41,10 @@ def _finnhub(body: bytes) -> str | None:
     return None
 
 
-def cboe_vix_bars(body: bytes) -> tuple[DailyBar, ...]:
+def cboe_vix_bars(body: bytes, *, limit: int | None = 90) -> tuple[DailyBar, ...]:
     rows = DictReader(StringIO(body.decode("utf-8-sig")))
     try:
-        recent = deque(rows, maxlen=90)
+        recent = deque(rows, maxlen=limit)
     except CsvError as error:
         raise ValueError("invalid Cboe VIX CSV") from error
     return tuple(DailyBar(datetime.strptime(row["DATE"], "%m/%d/%Y").date(), float(row["CLOSE"]), None)

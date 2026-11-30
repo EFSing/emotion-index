@@ -37,3 +37,9 @@
 2. **免费公开源声明式配置、翻页扩容与权重修正（PR-6）**：引入无凭证 `configs/feeds.json` 与有界分页器，扩充 StockTwits 20 标的/原生多空标签、Bluesky 100×3 翻页、US 标准财经 RSS、Finnhub 免费新闻与 CN 公开 7x24 快讯（零 AKShare、零反爬破解）；将 ApeWisdom 移出文本极性权重改为独立 Reddit 热度审计信号，调整 US 自动权重为 `stocktwits 0.25 / us_news 0.25 / bluesky 0.20 / chinese_news 0.15 / xueqiu 0.15`，CN 为 `cls 0.30 / chinese_news 0.35 / xueqiu 0.25 / jisilu 0.10`。
 3. **板块关键词预路由与默认 300 条双分层精选（PR-7）**：新增 `configs/sector_keywords.json` 纯内存预路由，DeepSeek 默认日配额由 100 提至 300（支持 `EMOTION_INDEX_DAILY_LIMIT` 覆盖），执行“同文指纹去重 + 4 板块保底 + 平台权重填满”双分层抽样；超额帖子留在声量与研究仓，不混入词典分污染轨①。
 4. **只读研究宽表导出与物理隔离的历史回溯（PR-8）**：新增 `export` 输出全量 `POINT_IN_TIME_VERIFIED` 研究 SQLite/JSONL 宽表；新增 `backfill` 物理隔离在 `.runtime/data/research_backfill/` 并通过 SQLite `CHECK` 约束强制标记 `POST_HOC_UNVERIFIED`，严禁写入实盘 `raw/` 与 `ledger/`。
+
+## 2026-11-30 · PR-8 研究数据来源与评分隔离
+
+1. 点时导出使用已发布日报的截止时刻，只有已通过哈希和时间校验的实盘原文及观测可进入宽表。没有日报的 UTC 采集日使用当天的观测窗口。日报指标按原始成品导出，缓存按内容指纹和模型版本关联原文，另由 `was_llm_scored` 暴露缓存命中。
+2. 回溯原始收据与分析库采用独立路径和事后标签，实盘加载器拒绝带事后标签的快照。回溯 DeepSeek 分数独立保存，仅在共用数据库登记计费日、市场和内容哈希等配额记录。
+3. SQLite 和 JSONL 分别在同目录暂存完成后原子替换，按申请时间范围刷新。研究产物纳入 rclone 归档，回溯原始收据与回溯分数缓存保留在本机。

@@ -157,6 +157,8 @@ def load_frozen_responses(path: Path, *, identity: dict | None = None) -> tuple[
 
 
 def _verify_snapshot(path: Path, document: dict, identity: dict | None) -> FrozenSnapshot:
+    if document.get("provenance", "POINT_IN_TIME_VERIFIED") != "POINT_IN_TIME_VERIFIED":
+        raise ValueError("only point-in-time observations can enter live replay")
     if identity is not None and any(document[field] != value for field, value in identity.items()):
         raise ValueError("frozen snapshot identity mismatch")
     version = document["schema_version"]

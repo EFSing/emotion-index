@@ -42,10 +42,22 @@ def content_hash(platform: str, normalized_text: str) -> str:
 
 
 class ScoreCache:
-    def __init__(self, path: Path = Path(".runtime/cache/llm_scores.sqlite")) -> None:
+    def __init__(
+        self, path: Path = Path(".runtime/cache/llm_scores.sqlite"), *,
+        read_only: bool = False, submission_namespace: str = "",
+    ) -> None:
         self.path = path
+        self.read_only = read_only
+        self.submission_only = bool(submission_namespace)
+        self.submission_version = PROMPT_VERSION + submission_namespace
 
     def __enter__(self) -> ScoreCache:
+        if self.read_only:
+            self.connection = None
+            if self.path.is_file():
+                self.connection = sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=30)
+                self.connection.execute("BEGIN")
+            return self
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(self.path, timeout=30)
         try:
@@ -56,14 +68,26 @@ class ScoreCache:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.connection.close()
+        if self.connection is not None:
+            self.connection.close()
 
     def get(self, key: str) -> DeepSeekScore | None:
+        if self.connection is None:
+            return None
         row = self.connection.execute(
             "SELECT score_json FROM llm_scores WHERE content_hash=? AND prompt_version=? AND model_name=?",
             (key, PROMPT_VERSION, MODEL_NAME),
         ).fetchone()
         return DeepSeekScore.from_json(json.loads(row[0])) if row else None
+
+    def versions(self, key: str) -> tuple[tuple[str, str, DeepSeekScore], ...]:
+        if self.connection is None:
+            return ()
+        rows = self.connection.execute(
+            "SELECT model_name, prompt_version, score_json FROM llm_scores WHERE content_hash=? "
+            "ORDER BY model_name, prompt_version", (key,),
+        )
+        return tuple((model, prompt, DeepSeekScore.from_json(json.loads(score))) for model, prompt, score in rows)
 
     def store(self, scores: dict[str, DeepSeekScore]) -> None:
         with self.connection:
@@ -75,7 +99,7 @@ class ScoreCache:
     def submitted_keys(self, day: date) -> frozenset[str]:
         rows = self.connection.execute(
             "SELECT content_hash FROM llm_submissions WHERE request_day=? AND prompt_version=? AND model_name=?",
-            (day.isoformat(), PROMPT_VERSION, MODEL_NAME),
+            (day.isoformat(), self.submission_version, MODEL_NAME),
         )
         return frozenset(key for key, in rows)
 
@@ -92,11 +116,11 @@ class ScoreCache:
             for key in keys:
                 if len(accepted) == remaining:
                     break
-                if self.get(key) is not None:
+                if not self.submission_only and self.get(key) is not None:
                     continue
                 cursor = self.connection.execute(
                     "INSERT INTO llm_submissions VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                    (day.isoformat(), market.value, key, PROMPT_VERSION, MODEL_NAME),
+                    (day.isoformat(), market.value, key, self.submission_version, MODEL_NAME),
                 )
                 if cursor.rowcount:
                     accepted.append(key)

@@ -141,8 +141,9 @@ def _batch_sizes(count: int) -> Iterator[int]:
 
 def _deepseek_scores(
     cache: ScoreCache, client: DeepSeekClient, market: Market, requests: dict[str, tuple[str, str]],
-    daily_limit: int, allow_peak: bool,
+    daily_limit: int, allow_peak: bool, *, quota_cache: ScoreCache | None = None,
 ) -> tuple[dict[str, DeepSeekScore], frozenset[str], int, str | None, frozenset[str]]:
+    accounting = quota_cache if quota_cache is not None else cache
     scores = {}
     for key in requests:
         score = cache.get(key)
@@ -163,7 +164,7 @@ def _deepseek_scores(
             batch = misses[offset:offset + size]
             offset += size
             day = client.request_day(allow_peak=allow_peak)
-            claimed = cache.reserve(market, day, batch, daily_limit)
+            claimed = accounting.reserve(market, day, batch, daily_limit)
             if claimed:
                 submitted += len(claimed)
                 result = client.score_batch(
@@ -184,7 +185,7 @@ def _deepseek_scores(
     if len(scores) < len(requests) and unavailable is None:
         unavailable = QUOTA_UNAVAILABLE
         # Keep the fallback for prior attempts, but leave texts skipped by the cap unscored.
-        quota_skipped = frozenset(requests.keys() - scores.keys() - cache.submitted_keys(day))
+        quota_skipped = frozenset(requests.keys() - scores.keys() - accounting.submitted_keys(day))
     return scores, frozenset(cache_hits), submitted, unavailable, quota_skipped
 
 

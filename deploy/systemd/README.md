@@ -54,4 +54,10 @@ systemctl list-timers 'emotion-index-*'
 - 雪球采集应配置获授权的市场讨论源。没有此类来源时，保留缺源状态并按可用来源重算权重。
 - 盘面锚按可用分量等权。宽基与风格方向以 50 为中性，每 1 个百分点对应 10 分，单项约束在 0–100。A 股有足够量能历史时，将涨跌幅乘以当日量与之前 20 个交易日均量之比，倍率限定为 0.5–1.5。美股 VIX 以 20 为中性，每高 1 点扣 2 分，五日每上涨 1% 再扣 1 分。若 Yahoo 没有截止时可见的当日 VIX，使用同期冻结的 Cboe 当日收盘值。风格锚综合自身涨跌与相对宽基表现，防御风格跑赢在大盘部分表示偏避险。未到截止时刻可见、陈旧或不可用的报价不会进入计算。
 - SMTP 发送中文摘要和完整 HTML 附件。Bark 在极度狂热、极度恐慌、词典降级或雪球认证失败时触发。
-- rclone 增量归档到 `<remote>:EmotionIndex/` 下的 `raw/`、`ledger/`、`artifacts/daily/`、`cache/`。成功后才清理本地约定路径中超过 60 个 UTC 日的原始快照与收据，远端保留历史。计划服务共用 `flock` 锁，手工修改或备份运行数据时也使用该锁。恢复时分别把目录复制回 `.runtime/data/raw/`、`.runtime/data/ledger/`、`.runtime/artifacts/daily/`、`.runtime/cache/`。
+- rclone 增量归档到 `<remote>:EmotionIndex/` 下的 `raw/`、`ledger/`、`artifacts/daily/`、`artifacts/research/`、`cache/`。研究目录和缓存的 SQLite sidecar 文件（`-journal`、`-wal`、`-shm`）均排除。成功后才清理本地约定路径中超过 60 个 UTC 日的原始快照与收据，远端保留历史。计划服务共用 `flock` 锁，手工修改或备份运行数据时也使用该锁。恢复时分别把目录复制回 `.runtime/data/raw/`、`.runtime/data/ledger/`、`.runtime/artifacts/daily/`、`.runtime/artifacts/research/`、`.runtime/cache/`。
+
+## 研究数据运维
+
+按需从项目根目录运行 `emotion-index export --market US --format both`，可用 `--start` 和 `--end` 限制 UTC 采集日期。下一次成功的 rclone 归档会同步已发布的研究 SQLite 和 JSONL。
+
+`emotion-index backfill` 由研究人员手动运行，默认用词典打分。回溯分析结果随 `artifacts/research/` 归档，原始响应和回溯打分缓存留在本机 `.runtime/data/research_backfill/`。恢复时将 `backfill_*` 分析文件放回 `artifacts/research/<market>/`，保留 `POST_HOC_UNVERIFIED` 标签。

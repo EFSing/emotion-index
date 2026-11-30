@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timezone
+from math import isfinite
 from pathlib import Path
 
 from emotion_index.domain.anchor import DailyBar, MarketSeries
@@ -23,18 +24,23 @@ def _number(value: object) -> float:
     return float(value)
 
 
-def _yahoo(document: dict) -> tuple[DailyBar, ...]:
+def yahoo_bars(document: dict) -> tuple[DailyBar, ...]:
     result = document["chart"]["result"][0]
     quote = result["indicators"]["quote"][0]
     by_day: dict[date, DailyBar] = {}
-    for stamp, close in zip(result["timestamp"], quote["close"], strict=True):
+    volumes = quote.get("volume")
+    if not isinstance(volumes, list) or len(volumes) != len(quote["close"]):
+        volumes = [None] * len(quote["close"])
+    for stamp, close, volume in zip(result["timestamp"], quote["close"], volumes, strict=True):
         if close is not None:
-            bar = DailyBar(datetime.fromtimestamp(stamp, timezone.utc).date(), _number(close), None)
+            volume = volume if type(volume) in {int, float} and isfinite(volume) and volume >= 0 else None
+            bar = DailyBar(datetime.fromtimestamp(stamp, timezone.utc).date(), _number(close),
+                           volume)
             by_day[bar.trading_date] = bar
     return tuple(by_day[day] for day in sorted(by_day))
 
 
-def _tencent(document: dict, symbol: str) -> tuple[DailyBar, ...]:
+def tencent_bars(document: dict, symbol: str) -> tuple[DailyBar, ...]:
     if document["code"] != 0:
         raise ValueError("Tencent anchor unavailable")
     series = document["data"][symbol]
@@ -101,11 +107,11 @@ def load_market_anchors(
                         continue
                 cnn = MarketAnchor(market, day, response.fetched_at, _number(data["score"]))
             elif market is Market.US and provider == "yahoo" and symbol in US_SYMBOLS:
-                series[symbol] = MarketSeries(symbol, response.fetched_at, _yahoo(json.loads(response.body)))
+                series[symbol] = MarketSeries(symbol, response.fetched_at, yahoo_bars(json.loads(response.body)))
             elif market is Market.US and provider == "cboe" and symbol == "^VIX":
                 cboe_vix = MarketSeries(symbol, response.fetched_at, cboe_vix_bars(response.body))
             elif market is Market.CN and provider == "tencent" and symbol in CN_SYMBOLS:
-                series[symbol] = MarketSeries(symbol, response.fetched_at, _tencent(json.loads(response.body), symbol))
+                series[symbol] = MarketSeries(symbol, response.fetched_at, tencent_bars(json.loads(response.body), symbol))
         except (OSError, *INVALID_DATA):
             diagnostics["invalid_responses"] += 1
 

@@ -6,12 +6,12 @@
 - **本地工作目录**：各开发机上以各自克隆的单一仓库根目录 `emotion-index/` 为准（遵循 [AGENTS.md](AGENTS.md) 单一工作树约束）
 - **远端仓库**：`https://github.com/EFSing/emotion-index.git`
 - **默认主分支**：`main`
-- **当前语义阶段**：`V2_1_PR_7_MERGED`（Phase 0、PR-5 至 PR-7 已合并 `main`，V2.1 定稿计划见 [docs/PLAN_V2_1_DATA_EXPANSION.md](docs/PLAN_V2_1_DATA_EXPANSION.md)）
+- **当前语义阶段**：`V2_1_PR_8_OFFLINE_ACCEPTED`（Phase 0、PR-5 至 PR-7 已合并 `main`，PR-8 已完成离线验收，待合并。V2.1 定稿计划见 [docs/PLAN_V2_1_DATA_EXPANSION.md](docs/PLAN_V2_1_DATA_EXPANSION.md)）
 - **动态 Git / GitHub 状态**：`EXTERNAL_VERIFY_REQUIRED`（每次会话启动时通过 `git status -sb`、`git log -n 5` 及 GitHub Actions 页面实时核验）
 - **Next Action（新设备/公司电脑交接步骤）**：
   1. 拉取远端并核验最新 `origin/main` 和 [main CI](https://github.com/EFSing/emotion-index/actions/workflows/ci.yml?branch=main)。
-  2. 从最新 `main` 切出 `feat/pr-8-research-export-and-isolated-backfill`，按 [V2.1 计划](docs/PLAN_V2_1_DATA_EXPANSION.md)实施并验收 PR-8，包括只读研究 SQLite/JSONL 导出和物理隔离的 `POST_HOC_UNVERIFIED` 历史回溯。
-  3. PR-8 完成后，在工作日进行实盘连通性验收与 VPS systemd 定时启用（参考 [deploy/systemd/README.md](deploy/systemd/README.md)）。
+  2. 审阅 `feat/pr-8-research-export-and-isolated-backfill` 分支并检查其 CI，通过后合并 PR-8。
+  3. 在工作日验证双市场公开源、实盘采集与出报、研究导出及 Google Drive 归档，再启用 VPS systemd 定时任务。参见 [deploy/systemd/README.md](deploy/systemd/README.md)。
 
 ## 2. 合并基线与里程碑台账
 
@@ -28,6 +28,7 @@
 | V2.1 PR-5 | `feat/pr-5-intraday-multibatch-capture` | 已合并 `main` | 盘中多批次不可变采集、跨 UTC 日回放和双市场定时模板 |
 | V2.1 PR-6 | `feat/pr-6-free-sources-and-pagination` | 已合并 `main`（`4949f45`） | 声明式源配置、有界分页、免费美股新闻与 A 股 7×24 快讯、StockTwits 原生多空标签、ApeWisdom 独立热度及双市场新权重 |
 | V2.1 PR-7 | `feat/pr-7-sector-routing-and-stratified-quota` | 已合并 `main`（`929a179`） | 中英文关键词预路由、每市场默认 300 条可配配额、同平台同文共享打分缓存、风格板块保底及按有效平台权重精选 |
+| V2.1 PR-8 | `feat/pr-8-research-export-and-isolated-backfill` | 离线验收通过，待合并 | 五张点时研究宽表、物理隔离的事后历史数据、独立评分缓存与共享 DeepSeek 配额、研究产物 Google Drive 归档 |
 
 ## 3. 新设备 / 新会话最小恢复路径
 

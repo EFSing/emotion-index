@@ -15,6 +15,7 @@ SYNC_DIRECTORIES = (
     ("data/raw", "raw"),
     ("data/ledger", "ledger"),
     ("artifacts/daily", "artifacts/daily"),
+    ("artifacts/research", "artifacts/research"),
     ("cache", "cache"),
 )
 
@@ -31,7 +32,7 @@ def sync_to_gdrive(
         if not source.is_dir():
             continue
         command = ["rclone", "copy", str(source), f"{name}:EmotionIndex/{destination}", "--exclude", ".*.tmp"]
-        if local == "cache":
+        if local in {"cache", "artifacts/research"}:
             command += ["--exclude", "*.sqlite-{journal,wal,shm}"]
         if dry_run:
             command.append("--dry-run")

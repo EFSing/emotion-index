@@ -209,7 +209,7 @@ def _collect_posts(
     response: Response, tracked_symbols: frozenset[str], in_window: bool,
 ) -> None:
     try:
-        parsed, rejected = _parse(platform, market, response, tracked_symbols)
+        parsed, rejected = parse_response_posts(platform, market, response, tracked_symbols)
     except (ElementTree.ParseError, LookupError, *POST_ERRORS):
         counts["invalid_responses"] += 1
         return
@@ -221,7 +221,7 @@ def _collect_posts(
     posts.extend(parsed)
 
 
-def _parse(
+def parse_response_posts(
     platform: str, market: Market, response: Response, tracked_symbols: frozenset[str],
 ) -> tuple[tuple[SocialPost, ...], int]:
     if platform == "xhs":
