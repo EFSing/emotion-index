@@ -6,12 +6,12 @@
 - **本地工作目录**：各开发机上以各自克隆的单一仓库根目录 `emotion-index/` 为准（遵循 [AGENTS.md](AGENTS.md) 单一工作树约束）
 - **远端仓库**：`https://github.com/EFSing/emotion-index.git`
 - **默认主分支**：`main`
-- **当前语义阶段** `V2_1_PR_8_MERGED`。Phase 0、PR-5 至 PR-8 均已合入 `main`，V2.1 代码交付完成。实施范围见 [V2.1 定稿计划](docs/PLAN_V2_1_DATA_EXPANSION.md)。
-- **功能分支** `feat/extended-capture-and-weekend-report` 增加双市场盘前与晚间采集、延后交易日报和周日晚间独立报告。冻结盘面锚仍为北京时间 16:00 和美东 17:30，部署模板共 10 组。
+- **当前语义阶段** `EXTENDED_CAPTURE_AND_WEEKEND_REPORT_MERGED`。在已交付的 [V2.1 基线](docs/PLAN_V2_1_DATA_EXPANSION.md)上，[PR #1](https://github.com/EFSing/emotion-index/pull/1) 已将扩展采集与周日晚间报告合入 `main`（`02bc6cd`）。
+- **部署模板**共 10 组，覆盖双市场盘前与晚间采集、盘面锚冻结、交易日报和周日晚间独立报告。盘面锚在北京时间 16:00 和美东 17:30 冻结。
 - **动态 Git / GitHub 状态**：`EXTERNAL_VERIFY_REQUIRED`（每次会话启动时通过 `git status -sb`、`git log -n 5` 及 GitHub Actions 页面实时核验）
 - **Next Action（新设备/公司电脑交接步骤）**：
   1. 拉取远端并核验最新 `origin/main` 和 [main CI](https://github.com/EFSing/emotion-index/actions/workflows/ci.yml?branch=main)。
-  2. 部署功能分支改动时，验证交易日报、当地周日晚间报告、研究导出与 Google Drive 归档，再更新并启用 10 个 VPS 定时器。参见 [deploy/systemd/README.md](deploy/systemd/README.md)。
+  2. 从 `main` 安装和校验 10 组 VPS 定时单元，核对 `systemctl list-timers 'emotion-index-*'` 的下次触发时间。采用按需 RSSHub 的服务器为所有执行采集的服务配置 RSSHub 依赖。参见 [deploy/systemd/README.md](deploy/systemd/README.md)。
 
 ## 2. 合并基线与里程碑台账
 
@@ -29,6 +29,7 @@
 | V2.1 PR-6 | `feat/pr-6-free-sources-and-pagination` | 已合并 `main`（`4949f45`） | 声明式源配置、有界分页、免费美股新闻与 A 股 7×24 快讯、StockTwits 原生多空标签、ApeWisdom 独立热度及双市场新权重 |
 | V2.1 PR-7 | `feat/pr-7-sector-routing-and-stratified-quota` | 已合并 `main`（`929a179`） | 中英文关键词预路由、每市场默认 300 条可配配额、同平台同文共享打分缓存、风格板块保底及按有效平台权重精选 |
 | V2.1 PR-8 | `feat/pr-8-research-export-and-isolated-backfill` | 已合入 `main`（`8ee1d61`） | 五张点时研究宽表、隔离回溯、独立评分缓存与共享 DeepSeek 配额、研究产物 Google Drive 归档。离线复验覆盖发布时间下界及日线和 GDELT 主键去重 |
+| [扩展采集与周日晚间报告](https://github.com/EFSing/emotion-index/pull/1) | `feat/extended-capture-and-weekend-report` | 已合入 `main`（`02bc6cd`） | 双市场延后交易日报、周末独立报告、跨 UTC 日归属校验及 10 组 VPS 定时模板 |
 
 ## 3. 新设备 / 新会话最小恢复路径
 

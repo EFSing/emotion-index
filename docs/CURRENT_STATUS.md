@@ -64,7 +64,9 @@
 - `backfill` 支持双市场历史日线和免费公开新闻及讨论。原始响应和 DeepSeek 结果缓存位于 `.runtime/data/research_backfill/<market>/`，研究分析库强制标记 `POST_HOC_UNVERIFIED`。默认词典评分，DeepSeek 模式共用谷值门禁与计费日的每市场配额。
 - 离线回归覆盖五表刷新、超额帖子、发布时间下界和截止时刻、日线与 GDELT 情绪时间线主键去重、双向来源隔离、源适配与部分限流、SQLite 约束、DeepSeek 门禁和共用配额。
 
-## 扩展采集与周日晚间报告（功能分支）
+## 扩展采集与周日晚间报告（已合入 `main`）
+
+- [PR #1](https://github.com/EFSing/emotion-index/pull/1) 已于 2026-12-02 合入 `main`（`02bc6cd`），Ubuntu 与 Windows CI 均通过。
 
 - 交易日增加盘前和晚间社交批次。盘面锚仍在北京时间 16:00 和美东 17:30 冻结。交易日报追加终批社交采集后出报，A 股为北京工作日 22:30，美股为北京周二至周六 08:30。
 - 周日增补社交采集。A 股在北京周日 22:30、美股在北京周一 08:30 各发布独立的 `_weekend` HTML 与 JSON。周末报告只读交易日账本，用最近 20 个交易日对照声量。
@@ -73,4 +75,4 @@
 
 ## 当前所处阶段与待推进事项
 
-- `main` 基线仍为 `V2_1_PR_8_MERGED`。功能分支更新了 10 个定时模板，部署前按运维手册核验工作日与周日的公开源、通知和归档。
+- `main` 阶段为 `EXTENDED_CAPTURE_AND_WEEKEND_REPORT_MERGED`。10 组定时模板及安装验证命令见 [VPS 部署手册](../deploy/systemd/README.md)，实际启用状态与下次触发时间以 VPS 的 `systemctl list-timers 'emotion-index-*'` 为准。
