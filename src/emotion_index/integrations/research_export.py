@@ -30,7 +30,7 @@ EXPORT_SCHEMA = {
         "market, content_hash, model_name, prompt_version",
     ),
     "daily_summary": (
-        "market TEXT, trading_date TEXT, sector TEXT, window_start TEXT, cutoff_at TEXT, "
+        "market TEXT, trading_date TEXT, sector TEXT, session TEXT, window_start TEXT, cutoff_at TEXT, "
         "scoring_mode TEXT, post_count INTEGER, scored_post_count INTEGER, text_emotion_index REAL, "
         "euphoria_ratio REAL, panic_ratio REAL, volume_zscore_20d REAL, volume_flag TEXT, "
         "volume_baseline_days INTEGER, anchor_score REAL, anchor_available_at TEXT, composite_score REAL, "
@@ -66,7 +66,7 @@ def summary_dates(runtime: Path, market: Market) -> set[date]:
     prefix = f"emotion_summary_{market.value}_"
     days = set()
     for path in (runtime / "artifacts" / "daily").glob(f"{prefix}*.json"):
-        name = path.stem.removeprefix(prefix)
+        name = path.stem.removeprefix(prefix).removesuffix("_weekend")
         try:
             day = date.fromisoformat(name)
         except ValueError:
@@ -77,17 +77,20 @@ def summary_dates(runtime: Path, market: Market) -> set[date]:
 
 
 def read_daily_summary(runtime: Path, market: Market, day: date) -> dict | None:
-    path = runtime / "artifacts" / "daily" / f"emotion_summary_{market.value}_{day}.json"
-    try:
-        document = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        return None
-    if (not isinstance(document, dict)
-            or (document.get("schema_version"), document.get("market"), document.get("trading_date"),
-                document.get("session")) != (2, market.value, day.isoformat(), "close")
-            or document.get("provenance", POINT_IN_TIME) != POINT_IN_TIME):
-        raise ValueError(f"Invalid point-in-time daily summary: {path}")
-    return document
+    directory = runtime / "artifacts" / "daily"
+    for session, suffix, legacy_provenance in (("close", "", POINT_IN_TIME), ("weekend", "_weekend", None)):
+        path = directory / f"emotion_summary_{market.value}_{day}{suffix}.json"
+        try:
+            document = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            continue
+        if (not isinstance(document, dict)
+                or (document.get("schema_version"), document.get("market"), document.get("trading_date"),
+                    document.get("session")) != (2, market.value, day.isoformat(), session)
+                or document.get("provenance", legacy_provenance) != POINT_IN_TIME):
+            raise ValueError(f"Invalid point-in-time daily summary: {path}")
+        return document
+    return None
 
 
 @contextmanager

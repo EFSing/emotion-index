@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish the US Sunday evening emotion index report
+
+[Timer]
+OnCalendar=Mon *-*-* 08:30:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

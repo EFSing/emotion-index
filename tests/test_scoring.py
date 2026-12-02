@@ -177,14 +177,14 @@ class ScoringTests(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "EMOTION_INDEX_DAILY_LIMIT"):
                 configured_daily_limit({"EMOTION_INDEX_DAILY_LIMIT": raw})
 
-    def test_top_300_batches_cache_and_persistent_daily_quota(self):
-        self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [self.bluesky(i) for i in range(305)]}))
+    def test_top_500_batches_cache_and_persistent_daily_quota(self):
+        self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": [self.bluesky(i) for i in range(505)]}))
         first = self.score()
-        self.assertEqual(first["audit"]["daily_limit"], 300)
-        self.assertEqual(first["audit"]["eligible_posts"], 305)
-        self.assertEqual(first["audit"]["selected_posts"], 300)
+        self.assertEqual(first["audit"]["daily_limit"], 500)
+        self.assertEqual(first["audit"]["eligible_posts"], 505)
+        self.assertEqual(first["audit"]["selected_posts"], 500)
         self.assertEqual(first["audit"]["unselected_posts"], 5)
-        self.assertEqual(first["audit"]["submitted_texts"], 300)
+        self.assertEqual(first["audit"]["submitted_texts"], 500)
         self.assertEqual(first["audit"]["cache_hits"], 0)
         batches = []
         for call in self.network.call_args_list:
@@ -195,23 +195,23 @@ class ScoringTests(unittest.TestCase):
             self.assertEqual(payload(request)["thinking"], {"type": "disabled"})
             self.assertEqual(payload(request)["response_format"], {"type": "json_object"})
             batches.append(input_posts(request))
-        self.assertEqual([len(batch) for batch in batches], [30] * 10)
+        self.assertEqual([len(batch) for batch in batches], [30] * 7 + [29] * 10)
         self.assertEqual([post["text"] for batch in batches for post in batch],
-                         [f"bullish $SMH {i}" for i in range(304, 4, -1)])
+                         [f"bullish $SMH {i}" for i in range(504, 4, -1)])
         first_row = first["scores"][0]
-        self.assertEqual(first_row["post_id"], "at://did:example/post/304")
+        self.assertEqual(first_row["post_id"], "at://did:example/post/504")
         for field, value in good_row(first_row["post_id"]).items():
             self.assertEqual(first_row[field], value)
         with ScoreCache(self.database) as cache:
             stored = set(cache.connection.execute("SELECT content_hash, prompt_version, model_name FROM llm_scores"))
-        key = hashlib.sha256(b"blueskybullish $SMH 304").hexdigest()
+        key = hashlib.sha256(b"blueskybullish $SMH 504").hexdigest()
         self.assertIn((key, PROMPT_VERSION, MODEL_NAME), stored)
 
         self.network.reset_mock()
         del self.credentials["DEEPSEEK_API_KEY"]
         second = self.score(now=CAPTURED)
         self.network.assert_not_called()
-        self.assertEqual(second["audit"]["cache_hits"], 300)
+        self.assertEqual(second["audit"]["cache_hits"], 500)
         self.assertEqual(second["audit"]["submitted_texts"], 0)
         self.assertEqual(second["scores"], [{**row, "cache_hit": True} for row in first["scores"]])
 
@@ -570,21 +570,24 @@ class ScoringTests(unittest.TestCase):
         weak_styles = {
             "CYCLICAL_FINANCE": "bank stocks", "DEFENSIVE_DIVIDEND": "公用事业", "HIGH_BETA_THEME": "small caps",
         }
-        posts = [self.bluesky(index, likes=500) for index in range(330)]
+        posts = [self.bluesky(index, likes=500) for index in range(530)]
         for keyword in weak_styles.values():
-            posts.extend(self.bluesky(f"{keyword}-{index}", f"{keyword} {index}", likes=0) for index in range(25))
+            posts.extend(self.bluesky(f"{keyword}-{index}", f"{keyword} {index}", likes=0) for index in range(40))
         self.freeze("bluesky", ("tech_growth", CAPTURED, {"posts": posts}))
 
         result = self.score()
-        self.assertEqual(result["audit"]["submitted_texts"], 300)
+        self.assertEqual(result["audit"]["submitted_texts"], 500)
         self.assertEqual(result["audit"]["sector_pre_routed_counts"], {
-            "BROAD_MARKET": 0, "TECH_GROWTH": 330, **dict.fromkeys(weak_styles, 25),
+            "BROAD_MARKET": 0, "TECH_GROWTH": 530, **dict.fromkeys(weak_styles, 40),
         })
         for style in weak_styles:
-            self.assertEqual(sum(row["routed_sector"] == style for row in result["scores"]), 20)
-        self.assertEqual(result["audit"]["unselected_posts"], 105)
+            self.assertEqual(sum(row["routed_sector"] == style for row in result["scores"]), 35)
+        self.assertEqual(result["audit"]["unselected_posts"], 150)
         self.assertEqual(result["audit"]["degraded_posts"], 0)
 
+        scaled = self.score(daily_limit=100)
+        for style in weak_styles:
+            self.assertEqual(sum(row["routed_sector"] == style for row in scaled["scores"]), 7)
         small = self.score(daily_limit=4)
         self.assertCountEqual([row["routed_sector"] for row in small["scores"]], ["TECH_GROWTH", *weak_styles])
         tiny = self.score(daily_limit=2)

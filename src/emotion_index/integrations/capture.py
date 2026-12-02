@@ -9,10 +9,11 @@ import os
 import re
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import parse_utc_timestamp
@@ -31,15 +32,90 @@ from emotion_index.integrations.providers.xhs_inbox import collect as collect_xh
 from emotion_index.integrations.storage import atomic_publish_bytes
 
 SNAPSHOT_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError)
+REPORT_SESSIONS = frozenset({"close", "weekend"})
+BEIJING = timezone(timedelta(hours=8))
+
+
+class _UsEasternFallback(tzinfo):
+    """US Eastern time under the DST rules in effect since 2007."""
+
+    _STANDARD = timedelta(hours=-5)
+    _HOUR = timedelta(hours=1)
+
+    @staticmethod
+    def _transitions(year: int) -> tuple[datetime, datetime]:
+        march = datetime(year, 3, 8, 2)
+        november = datetime(year, 11, 1, 2)
+        return tuple(day + timedelta(days=(6 - day.weekday()) % 7) for day in (march, november))
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        if dt is None or dt.year < 2007:
+            return timedelta(0)
+        start, end = self._transitions(dt.year)
+        wall = dt.replace(tzinfo=None)
+        if start <= wall < start + self._HOUR:
+            return self._HOUR if dt.fold else timedelta(0)
+        if end - self._HOUR <= wall < end:
+            return timedelta(0) if dt.fold else self._HOUR
+        return self._HOUR if start + self._HOUR <= wall < end else timedelta(0)
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        return self._STANDARD + self.dst(dt)
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "EDT" if self.dst(dt) else "EST"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        if dt.tzinfo is not self:
+            raise ValueError("fromutc requires this timezone")
+        standard = dt + self._STANDARD
+        if standard.year < 2007:
+            return standard
+        start, end = self._transitions(standard.year)
+        wall = standard.replace(tzinfo=None)
+        if start <= wall < end - self._HOUR:
+            return standard + self._HOUR
+        return standard.replace(fold=int(end - self._HOUR <= wall < end))
+
+
+def market_timezone(market: Market) -> tzinfo:
+    if market is Market.CN:
+        return BEIJING
+    try:
+        return ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        return _UsEasternFallback()
+
+
+def market_local_date(market: Market, moment: datetime) -> date:
+    if moment.utcoffset() is None:
+        raise ValueError("moment must be timezone-aware")
+    return moment.astimezone(market_timezone(market)).date()
+
+
+def market_session_utc_bounds(market: Market, day: date) -> tuple[datetime, datetime]:
+    """Return the inclusive UTC bounds of an exchange-local calendar day."""
+    zone = market_timezone(market)
+    start = datetime.combine(day, time.min, zone).astimezone(timezone.utc)
+    next_start = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
+    return start, next_start - timedelta(microseconds=1)
+
+
+def exchange_utc_dates(market: Market, day: date) -> tuple[date, ...]:
+    start, end = market_session_utc_bounds(market, day)
+    return start.date(), end.date()
 
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def scheduled_session_date(market: Market) -> date | None:
-    # All deployed schedules occur on the same UTC and exchange calendar date.
-    day = utc_now().date()
+def scheduled_session_date(market: Market, *, session: str = "close") -> date | None:
+    if session not in REPORT_SESSIONS:
+        raise ValueError("session must be close or weekend")
+    day = market_local_date(market, utc_now())
+    if session == "weekend":
+        return day if day.weekday() == 6 else None
     closures = os.environ.get(f"EMOTION_INDEX_{market.value}_MARKET_HOLIDAYS", "")
     holidays = {date.fromisoformat(value.strip()) for value in closures.split(",") if value.strip()}
     return day if day.weekday() < 5 and day not in holidays else None
@@ -55,16 +131,24 @@ class CaptureReceipt:
 def load_capture_receipts(raw_market: Path, market: Market, day: date) -> tuple[CaptureReceipt, ...]:
     """Read sanitized capture outcomes including failures that produced no raw snapshot."""
     receipts = []
-    for path in (raw_market / "_receipts" / day.isoformat()).glob("*.json"):
+    for utc_day in exchange_utc_dates(market, day):
+        receipts.extend(_load_utc_capture_receipts(raw_market, market, utc_day, day))
+    return tuple(sorted(receipts, key=lambda receipt: receipt.finished_at))
+
+
+def _load_utc_capture_receipts(
+    raw_market: Path, market: Market, utc_day: date, day: date,
+) -> Iterator[CaptureReceipt]:
+    for path in (raw_market / "_receipts" / utc_day.isoformat()).glob("*.json"):
         try:
             document = json.loads(path.read_bytes())
             if (document["schema_version"], document["market"], document["capture_date"]) != (
-                1, market.value, day.isoformat(),
+                1, market.value, utc_day.isoformat(),
             ):
                 continue
             start = parse_utc_timestamp(document["started_at"], "started_at")
             finish = parse_utc_timestamp(document["finished_at"], "finished_at")
-            if start.date() != day or start > finish:
+            if start.date() != utc_day or start > finish or market_local_date(market, start) != day:
                 continue
             xueqiu = [source for source in document["platforms"] if source["platform"] == "xueqiu"]
             flags = tuple(sorted({
@@ -74,8 +158,7 @@ def load_capture_receipts(raw_market: Path, market: Market, day: date) -> tuple[
             }))
         except SNAPSHOT_ERRORS:
             continue
-        receipts.append(CaptureReceipt(finish, flags, bool(xueqiu)))
-    return tuple(sorted(receipts, key=lambda receipt: receipt.finished_at))
+        yield CaptureReceipt(finish, flags, bool(xueqiu))
 
 
 def _encode_response(response: Response) -> dict:

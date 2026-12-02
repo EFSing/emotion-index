@@ -1,10 +1,13 @@
 [Unit]
-Description=Capture US emotion index social feeds during the trading day
+Description=Capture US emotion index social feeds before, during and after trading
 
 [Timer]
+OnCalendar=Mon..Fri *-*-* 07:00:00 America/New_York
 OnCalendar=Mon..Fri *-*-* 09:30:00 America/New_York
 OnCalendar=Mon..Fri *-*-* 12:30:00 America/New_York
 OnCalendar=Mon..Fri *-*-* 15:30:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 18:45:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 22:30:00 America/New_York
 AccuracySec=1s
 Persistent=false
 

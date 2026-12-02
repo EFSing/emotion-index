@@ -10,7 +10,9 @@ from pathlib import Path
 from emotion_index.domain.anchor import DailyBar, MarketSeries
 from emotion_index.domain.market import Market, MarketAnchor
 from emotion_index.domain.models import parse_utc_timestamp
-from emotion_index.integrations.capture import SNAPSHOT_ERRORS, iter_platform_snapshot_paths, load_frozen_snapshot
+from emotion_index.integrations.capture import (
+    SNAPSHOT_ERRORS, exchange_utc_dates, iter_platform_snapshot_paths, load_frozen_snapshot, market_local_date,
+)
 from emotion_index.integrations.providers.cn_anchor import SYMBOLS as CN_SYMBOLS
 from emotion_index.integrations.providers.us_anchor import SYMBOLS as US_SYMBOLS
 from emotion_index.integrations.providers.us_anchor import cboe_vix_bars
@@ -61,28 +63,29 @@ def load_market_anchors(
     raw_market: Path, market: Market, day: date, cutoff_at: datetime | None,
 ) -> tuple[tuple[MarketSeries, ...], MarketAnchor | None, datetime | None, dict]:
     platform = "us_anchor" if market is Market.US else "cn_anchor"
-    identity = {"market": market.value, "platform": platform, "capture_date": day.isoformat()}
     diagnostics = {
         "eligible_observations": [], "late_responses": 0, "invalid_responses": 0,
         "batches_loaded": 0, "batches_invalid": 0, "batches_late": 0,
     }
     responses = []
     latest = None
-    for path in iter_platform_snapshot_paths(raw_market, platform, day):
-        try:
-            snapshot = load_frozen_snapshot(path, identity=identity)
-        except SNAPSHOT_ERRORS:
-            diagnostics["batches_invalid"] += 1
-            diagnostics["invalid_responses"] += 1
-            continue
-        if snapshot.is_late_batch(cutoff_at):
-            diagnostics["batches_late"] += 1
-            diagnostics["late_responses"] += sum(response.reason is None for response in snapshot.responses)
-            continue
-        diagnostics["batches_loaded"] += 1
-        responses.extend(snapshot.responses)
-        if snapshot.schema_version == 2 and any(response.reason is None for response in snapshot.responses):
-            latest = max(latest or snapshot.fetched_at, snapshot.fetched_at)
+    for utc_day in exchange_utc_dates(market, day):
+        identity = {"market": market.value, "platform": platform, "capture_date": utc_day.isoformat()}
+        for path in iter_platform_snapshot_paths(raw_market, platform, utc_day):
+            try:
+                snapshot = load_frozen_snapshot(path, identity=identity)
+            except SNAPSHOT_ERRORS:
+                diagnostics["batches_invalid"] += 1
+                diagnostics["invalid_responses"] += 1
+                continue
+            if snapshot.is_late_batch(cutoff_at):
+                diagnostics["batches_late"] += 1
+                diagnostics["late_responses"] += sum(response.reason is None for response in snapshot.responses)
+                continue
+            diagnostics["batches_loaded"] += 1
+            responses.extend(snapshot.responses)
+            if snapshot.schema_version == 2 and any(response.reason is None for response in snapshot.responses):
+                latest = max(latest or snapshot.fetched_at, snapshot.fetched_at)
 
     if not diagnostics["batches_loaded"]:
         status = "SNAPSHOT_MISSING"
@@ -109,7 +112,7 @@ def load_market_anchors(
                 data = json.loads(response.body)["fear_and_greed"]
                 if "timestamp" in data:
                     stamp = parse_utc_timestamp(data["timestamp"], "CNN timestamp")
-                    if stamp > response.fetched_at or stamp.date() != day:
+                    if stamp > response.fetched_at or market_local_date(market, stamp) != day:
                         continue
                 cnn = MarketAnchor(market, day, response.fetched_at, _number(data["score"]))
             elif market is Market.US and provider == "yahoo" and symbol in US_SYMBOLS:

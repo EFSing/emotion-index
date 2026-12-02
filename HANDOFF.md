@@ -7,10 +7,11 @@
 - **远端仓库**：`https://github.com/EFSing/emotion-index.git`
 - **默认主分支**：`main`
 - **当前语义阶段** `V2_1_PR_8_MERGED`。Phase 0、PR-5 至 PR-8 均已合入 `main`，V2.1 代码交付完成。实施范围见 [V2.1 定稿计划](docs/PLAN_V2_1_DATA_EXPANSION.md)。
+- **功能分支** `feat/extended-capture-and-weekend-report` 增加双市场盘前与晚间采集、延后交易日报和周日晚间独立报告。冻结盘面锚仍为北京时间 16:00 和美东 17:30，部署模板共 10 组。
 - **动态 Git / GitHub 状态**：`EXTERNAL_VERIFY_REQUIRED`（每次会话启动时通过 `git status -sb`、`git log -n 5` 及 GitHub Actions 页面实时核验）
 - **Next Action（新设备/公司电脑交接步骤）**：
   1. 拉取远端并核验最新 `origin/main` 和 [main CI](https://github.com/EFSing/emotion-index/actions/workflows/ci.yml?branch=main)。
-  2. 在工作日验证双市场公开源、实盘采集与出报、研究导出及 Google Drive 归档，再启用 VPS systemd 定时任务。参见 [deploy/systemd/README.md](deploy/systemd/README.md)。
+  2. 部署功能分支改动时，验证交易日报、当地周日晚间报告、研究导出与 Google Drive 归档，再更新并启用 10 个 VPS 定时器。参见 [deploy/systemd/README.md](deploy/systemd/README.md)。
 
 ## 2. 合并基线与里程碑台账
 

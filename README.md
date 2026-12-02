@@ -17,7 +17,7 @@
   - **轨① 社交文本极性指数（`0–100`）**：按 [`configs/weights.json`](configs/weights.json) 加权聚合（`US`：`stocktwits 0.25 / us_news 0.25 / bluesky 0.20 / chinese_news 0.15 / xueqiu 0.15`；`CN`：`cls 0.30 / chinese_news 0.35 / xueqiu 0.25 / jisilu 0.10`）；缺源时自动重归一化，存在小红书校准源时分别按 `30%`（`US`）与 `40%`（`CN`）重缩放。
   - **轨② 讨论声量热度（`volume_zscore_20d`）**：读取跨进程文件锁保护的 JSONL 历史账本计算近 20 日声量 Z-Score（历史不足时输出 `WARMUP`）。
   - **轨③ 客观盘面情绪锚（`market_anchor`）**：美股使用 CNN Fear & Greed、`^VIX`（含 Cboe 日线回退）与 Yahoo Finance 风格日线；A 股使用腾讯财经宽基与风格量价日线。结合三轨状态自动识别过热/恐慌背离与极端情绪警示。
-- **DeepSeek 谷值门禁与双分层精选**：默认使用 `deepseek-flash` 非思考 JSON 模式，强制北京时间工作日高峰时段拦截，配合 SQLite 内容哈希持久化缓存、同平台同文指纹去重共享、风格板块保底配额（默认每日每市场 `300` 条）及 `DEGRADED_LEXICON` 双语词典透明降级。
+- **DeepSeek 谷值门禁与双分层精选**：默认使用 `deepseek-flash` 非思考 JSON 模式，强制北京时间工作日高峰时段拦截，配合 SQLite 内容哈希持久化缓存、同平台同文指纹去重共享、风格板块保底配额（默认每日每市场 `500` 条，四个风格板块各保底 `35` 条）及 `DEGRADED_LEXICON` 双语词典透明降级。
 
 ## 3. 目录结构
 
@@ -151,11 +151,15 @@ export PYTHONDONTWRITEBYTECODE=1
 # 端到端生成三轨 HTML 日报与只读摘要（支持 --notify / --sync / --dry-run / --prune-raw）
 .\.venv\Scripts\emotion-index.exe report --market US
 .\.venv\Scripts\emotion-index.exe report --market CN
+
+# 生成美东周日晚间开盘前瞻
+.\.venv\Scripts\emotion-index.exe report --market US --session weekend
 ```
 
 - **DeepSeek 谷值门禁与降级**：读取 `DEEPSEEK_API_KEY` 与可选 `EMOTION_INDEX_DEEPSEEK_HOLIDAYS`（逗号分隔 ISO 日期）。北京时间工作日 `09:00–12:00` 与 `14:00–18:00` 默认拦截付费请求，可在谷值窗口重跑或显式传入 `--allow-peak`。API 不可用或重试 2 次后失败时自动回退至 `bilingual_lexicon_v1` 并标注 `DEGRADED_LEXICON`。
-- **预路由、去重与双分层配额**：先按 [`configs/sector_keywords.json`](configs/sector_keywords.json) 与标的映射预路由板块，再按同平台归一化文本指纹折叠转载并共享缓存分数。`score` 和 `report` 默认每市场每天最多精选 `300` 条不同文本（可通过 `EMOTION_INDEX_DAILY_LIMIT` 或 `--daily-limit` 覆盖），在四个风格板块预留保底槽位后再按平台有效权重分配剩余名额，`submitted_texts` 记录实际送审文本数。
-- **原子发布与回放参数**：`report` 在 `.runtime/artifacts/daily/` 下先写 HTML 与 JSONL 账本，最后原子发布 `emotion_summary_<market>_<YYYY-MM-DD>.json`（`schema_version=2`）。支持 `--capture-date`、`--cutoff-at`、`--window-start` 与 `--current-session`。
+- **预路由、去重与双分层配额**：先按 [`configs/sector_keywords.json`](configs/sector_keywords.json) 与标的映射预路由板块，再按同平台归一化文本指纹折叠转载并共享缓存分数。可通过 `EMOTION_INDEX_DAILY_LIMIT` 或 `--daily-limit` 覆盖默认配额，板块保底槽位随之缩放。剩余名额按平台有效权重分配，`submitted_texts` 记录实际送审文本数。
+- **交易日报**：`report` 在 `.runtime/artifacts/daily/` 下先写 `EMOTION_<market>_<YYYY-MM-DD>_close.html` 和交易日账本，再原子发布 `emotion_summary_<market>_<YYYY-MM-DD>.json`（`schema_version=2`）。报告的 `--capture-date` 使用交易所当地日期，可配合 `--cutoff-at` 和 `--window-start` 回放指定窗口。
+- **周日晚间开盘前瞻**：`capture` 和 `report` 支持 `--session weekend`，搭配 `--current-session` 时仅在交易所当地周日运行。周末采集仅抓取社交数据，报告展示文本极性和近 20 个交易日声量对照。HTML 与 JSON 使用 `_weekend` 后缀，交易日账本仅用于读取历史。
 
 ## 7. 导出点时研究宽表（`export`）
 
@@ -163,13 +167,13 @@ export PYTHONDONTWRITEBYTECODE=1
 .\.venv\Scripts\emotion-index.exe export --market US --start 2026-11-23 --end 2026-11-27 --format both
 ```
 
-`--start` 和 `--end` 是包含边界的 UTC 采集日，省略任一边界时导出该方向所有可用日期。`--format` 默认 `sqlite`，也可选 `jsonl` 或 `both`。命令只读本地实盘快照、已发布日报和实盘缓存，刷新 `.runtime/artifacts/research/<market>/emotion_research_<market>.sqlite` 或同名 JSONL。SQLite 每次刷新覆盖请求日期范围的完整结果，JSONL 每行以 `table` 标识所属表。
+`--start` 和 `--end` 包含边界，省略任一边界时导出该方向所有可用日期。已发布报告使用交易所当地日期，其余日期使用 UTC 采集日。`--format` 默认 `sqlite`，也可选 `jsonl` 或 `both`。命令只读本地实盘快照、已发布报告和实盘缓存，刷新 `.runtime/artifacts/research/<market>/emotion_research_<market>.sqlite` 或同名 JSONL。SQLite 每次刷新覆盖请求日期范围的完整结果，JSONL 每行以 `table` 标识所属表。
 
 | 表 | 用途 |
 | --- | --- |
 | `posts` | 每日窗口内可见的全量冻结帖，含最早可见的同帖快照、未送审文本、原生多空标签、互动量和预路由板块 |
 | `scores` | 按 `content_hash` 关联的实盘 DeepSeek 缓存结果，保留模型与提示词版本 |
-| `daily_summary` | 已发布日报的大盘和四个风格板块三轨指标、合成总分与背离标记 |
+| `daily_summary` | 已发布报告的大盘和四个风格板块指标与告警，`session` 标识 `close` 或 `weekend`，同日优先 `close` |
 | `market_anchors` | 截止时刻可见的当日宽基和风格标的收盘价、可用成交量与观测时刻 |
 | `apewisdom_heat` | 独立的美股 Reddit Top 300 提及热度、24 小时变化、排名和板块 |
 
@@ -192,13 +196,20 @@ export PYTHONDONTWRITEBYTECODE=1
 
 生产云端运维模板位于 `deploy/systemd/`，通过 `flock` 互斥锁协调双市场盘中采集、谷值出报、消息推送与云端归档（完整安装与环境变量说明见 [VPS 部署说明](deploy/systemd/README.md)）：
 
-| 服务 | 调度时段（工作日） | 执行动作 |
+| 服务 | 调度时段 | 执行动作 |
 | --- | --- | --- |
-| `emotion-index-cn-intraday` | 09:30、11:35、13:30、15:05 `Asia/Shanghai` | `capture --market CN --current-session --append --scope social` |
-| `emotion-index-cn-capture` | 16:00 `Asia/Shanghai` | `capture --market CN --current-session --append --scope all`（冻结盘面与收盘社交批次） |
-| `emotion-index-cn-report` | 18:05 `Asia/Shanghai` | `report --market CN --current-session --notify --sync --prune-raw`（进 DeepSeek 5 折谷值出报） |
-| `emotion-index-us-intraday` | 09:30、12:30、15:30 `America/New_York` | `capture --market US --current-session --append --scope social` |
-| `emotion-index-us-daily` | 17:30 `America/New_York` | 先 `capture --append --scope all`，再执行 `report --notify --sync --prune-raw`（天然落在北京时间谷值） |
+| `emotion-index-cn-intraday` | 北京周一至周五 08:15、09:30、11:35、13:30、15:05、18:30、20:30 | 追加盘前、盘中和晚间社交批次 |
+| `emotion-index-cn-capture` | 北京周一至周五 16:00 | 冻结盘面锚与收盘社交批次 |
+| `emotion-index-cn-report` | 北京周一至周五 22:30 | 追加终批社交采集并出交易日报 |
+| `emotion-index-cn-weekend-capture` | 北京周日 12:00、16:00、19:30 | 追加周日社交批次 |
+| `emotion-index-cn-weekend-report` | 北京周日 22:30 | 追加终批社交采集并出周日晚间报告 |
+| `emotion-index-us-intraday` | 美东周一至周五 07:00、09:30、12:30、15:30、18:45、22:30 | 追加盘前、盘中和晚间社交批次 |
+| `emotion-index-us-capture` | 美东周一至周五 17:30 | 冻结盘面锚与收盘社交批次 |
+| `emotion-index-us-daily` | 北京周二至周六 08:30 | 追加终批社交采集并出美东前一交易日的报告 |
+| `emotion-index-us-weekend-capture` | 美东周日 12:00、16:00、18:45 | 追加周日社交批次 |
+| `emotion-index-us-weekend-report` | 北京周一 08:30 | 追加终批社交采集并出美东周日晚间报告 |
+
+美股 08:30 北京时间出报对应前一日 19:30 EST 或 20:30 EDT。快照按 UTC 日期存储，报告按美东当地日期归属，回放跨 UTC 零点合并相关批次。所有定时任务遵守 DeepSeek 谷值门禁。
 
 - **通知投递**：配置 SMTP 环境变量后随日报发送中文摘要与 HTML 附件；配置 `EMOTION_INDEX_BARK_KEY` 后，在 `EXTREME_EUPHORIA_WARNING`、`EXTREME_CAPITULATION_ALERT`、`DEGRADED_LEXICON` 与 `XUEQIU_UNAUTHORIZED` 时触发 Bark 实时告警。
 - **Google Drive 云端归档**：`--sync` 通过 `rclone copy` 将 `.runtime/` 下的 `data/raw`、`data/ledger`、`artifacts/daily`、`artifacts/research`、`cache` 增量同步至 `<remote>:EmotionIndex/`（自动排除 `.sqlite-{journal,wal,shm}` 与临时文件）；配合 `--prune-raw` 仅在全部目录同步成功后清理本地超过 60 个 UTC 日的原始快照与收据，本地回溯原始抓包 `.runtime/data/research_backfill/` 保留在本机。

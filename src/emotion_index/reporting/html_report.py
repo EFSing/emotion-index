@@ -301,12 +301,19 @@ def _score_bar_html(score: float | None, *, compact: bool = False) -> str:
 
 def _build_takeaways(summary: dict, market_code: str) -> list[str]:
     notes: list[str] = []
+    weekend = summary.get("session") == "weekend"
     comp = summary.get("composite_score")
     text_s = summary.get("text_emotion_index")
     anchor = summary.get("market_anchor")
     anchor_s = anchor["anchor_score"] if isinstance(anchor, dict) else None
 
-    if comp is not None:
+    if weekend:
+        if text_s is not None:
+            band_label, _ = _score_band(text_s)
+            notes.append(f"大盘总览：周末休市，无盘面锚。社交文本极性为 <b>{text_s:.2f}</b>（{band_label}）。")
+        else:
+            notes.append("大盘总览：周末休市，无盘面锚。社交文本极性缺少可用数据。")
+    elif comp is not None:
         band_label, _ = _score_band(comp)
         if text_s is not None and anchor_s is not None:
             gap = anchor_s - text_s
@@ -341,6 +348,13 @@ def _build_takeaways(summary: dict, market_code: str) -> list[str]:
         for code, item in sectors.items()
         if item.get("composite_score") is not None
     ]
+    score_name = "合成"
+    if weekend and not scored_sectors:
+        scored_sectors = [
+            (SECTOR_NAMES.get(code, code), item["text_emotion_index"], None)
+            for code, item in sectors.items() if item.get("text_emotion_index") is not None
+        ]
+        score_name = "文本极性"
     if len(scored_sectors) >= 2:
         scored_sectors.sort(key=lambda row: row[1], reverse=True)
         hottest = scored_sectors[0]
@@ -351,11 +365,12 @@ def _build_takeaways(summary: dict, market_code: str) -> list[str]:
         elif spread >= 12.0:
             style_desc = f"板块存在温和轮动（极差 {spread:.1f} 分）"
         else:
-            style_desc = f"四大风格走势较为均衡（极差 {spread:.1f} 分）"
+            balanced = "已评分风格情绪较为均衡" if weekend else "四大风格走势较为均衡"
+            style_desc = f"{balanced}（极差 {spread:.1f} 分）"
         hot_anchor = f"、盘面锚 {hottest[2]:.2f}" if hottest[2] is not None else ""
         notes.append(
-            f"风格温度：{style_desc}——最热为「<b>{html.escape(hottest[0])}</b>」（合成 {hottest[1]:.2f}{hot_anchor}），"
-            f"最冷为「<b>{html.escape(coldest[0])}</b>」（合成 {coldest[1]:.2f}）。"
+            f"风格温度：{style_desc}——最热为「<b>{html.escape(hottest[0])}</b>」（{score_name} {hottest[1]:.2f}{hot_anchor}），"
+            f"最冷为「<b>{html.escape(coldest[0])}</b>」（{score_name} {coldest[1]:.2f}）。"
         )
 
     euph = summary.get("euphoria_ratio")
@@ -643,6 +658,12 @@ def _render_sources_section(summary: dict, market_code: str) -> str:
 
     anchor_obs = (audit.get("anchor") or {}).get("eligible_observations") or []
     anchor_list = "、".join(html.escape(str(sym)) for sym in anchor_obs) if anchor_obs else "暂无"
+    if summary.get("session") == "weekend":
+        anchor_footnote = "客观盘面锚：周末休市不采集"
+        batch_label = "社交采集批次数"
+    else:
+        anchor_footnote = f"客观盘面锚已校验标的（{len(anchor_obs)} 个）：<code>{anchor_list}</code>"
+        batch_label = "盘中批次数"
 
     return (
         '<section class="card">'
@@ -652,10 +673,10 @@ def _render_sources_section(summary: dict, market_code: str) -> str:
         f'<div class="stat-grid">{funnel_html}</div>'
         '<div class="table-wrap"><table class="data-table">'
         '<thead><tr><th>数据源</th><th>状态</th><th class="num">文本有效权重</th>'
-        '<th class="num">原始解析帖数</th><th class="num">盘中批次数</th></tr></thead>'
+        f'<th class="num">原始解析帖数</th><th class="num">{batch_label}</th></tr></thead>'
         f'<tbody>{"".join(platform_rows)}</tbody></table></div>'
         f'{apewisdom_html}'
-        f'<p class="footnote">客观盘面锚已校验标的（{len(anchor_obs)} 个）：<code>{anchor_list}</code></p>'
+        f'<p class="footnote">{anchor_footnote}</p>'
         '</section>'
     )
 
@@ -720,6 +741,11 @@ def render_daily_html(summary_json: str) -> str:
     day = html.escape(summary["trading_date"])
     market_code = summary["market"]
     market = {"US": "美股", "CN": "A 股"}[market_code]
+    weekend = summary.get("session") == "weekend"
+    title = f"{market}周日晚间情绪报告（开盘前瞻）" if weekend else f"{market}情绪日报"
+    kicker = f"{market}周日晚间情绪报告 · 开盘前瞻" if weekend else f"{market}收盘情绪日报"
+    heading = title if weekend else f"{market}市场情绪温度报告"
+    session_note = '<span>周末休市 · 不计入 20 日交易日声量基线</span>' if weekend else ""
     anchor = summary["market_anchor"]
     anchor_score = anchor["anchor_score"] if anchor else None
     text_score = summary["text_emotion_index"]
@@ -753,9 +779,10 @@ def render_daily_html(summary_json: str) -> str:
                             f'<span>{_flag(flag)}</span></li>')
     status_html = f'<ul class="status-list">{"".join(status_items)}</ul>' if status_items else ""
 
-    # Hero gauge (composite score)
-    hero_label, hero_tone = _score_band(composite_score)
-    hero_pos = 50.0 if composite_score is None else min(100.0, max(0.0, composite_score))
+    hero_score = text_score if weekend else composite_score
+    hero_name = "大盘社交文本极性" if weekend else "大盘合成总分"
+    hero_label, hero_tone = _score_band(hero_score)
+    hero_pos = 50.0 if hero_score is None else min(100.0, max(0.0, hero_score))
 
     # Executive takeaways
     takeaways = "".join(f"<li>{item}</li>" for item in _build_takeaways(summary, market_code))
@@ -778,6 +805,9 @@ def render_daily_html(summary_json: str) -> str:
     else:
         vol_badge_text, vol_tone = "常态区间", "tone-neutral"
     volume_status = _flag(volume_flag) if volume_flag else "声量处于常态区间"
+    anchor_description = ("周末休市，无盘面锚" if weekend
+                          else html.escape(BROAD_ANCHOR_DESC.get(market_code, "客观行情强弱归一化")))
+    comp_description = "周末休市，无合成总分" if weekend else "等权公式：(文本极性 + 盘面锚) / 2"
 
     metrics_html = (
         '<div class="metrics">'
@@ -801,7 +831,7 @@ def render_daily_html(summary_json: str) -> str:
         f'<span class="badge {anchor_tone}">{anchor_label}</span></div>'
         f'<div class="metric-val">{_number(anchor_score)}<small>/ 100</small></div>'
         f'{_score_bar_html(anchor_score)}'
-        f'<div class="metric-foot">{html.escape(BROAD_ANCHOR_DESC.get(market_code, "客观行情强弱归一化"))}</div>'
+        f'<div class="metric-foot">{anchor_description}</div>'
         f'</div>'
 
         f'<div class="metric-card metric-card-primary">'
@@ -809,7 +839,7 @@ def render_daily_html(summary_json: str) -> str:
         f'<span class="badge {comp_tone}">{comp_label}</span></div>'
         f'<div class="metric-val">{_number(composite_score)}<small>/ 100</small></div>'
         f'{_score_bar_html(composite_score)}'
-        f'<div class="metric-foot">等权公式：(文本极性 + 盘面锚) / 2</div>'
+        f'<div class="metric-foot">{comp_description}</div>'
         f'</div>'
         '</div>'
     )
@@ -830,7 +860,10 @@ def render_daily_html(summary_json: str) -> str:
         s_anchor_val = sector_anchor["anchor_score"] if sector_anchor else None
         s_comp = reading["composite_score"]
         s_text = reading["text_emotion_index"]
-        s_band, s_tone = _score_band(s_comp)
+        sector_score = s_text if weekend else s_comp
+        s_band, s_tone = _score_band(sector_score)
+        sector_text_value = "" if weekend else f'<div class="cell-main">{_number(s_text)}</div>'
+        sector_anchor_note = "周末休市" if weekend else _anchor_hint(s_anchor_val)
         sector_total_posts += int(reading["post_count"])
         warnings.extend(
             f'<li><span class="warn-scope">{html.escape(name)}</span><span>{_flag(flag)}</span></li>'
@@ -859,17 +892,17 @@ def render_daily_html(summary_json: str) -> str:
             f'</div>'
             f'</th>'
             f'<td class="num">'
-            f'<div class="comp-cell"><span class="comp-num">{_number(s_comp)}</span>'
+            f'<div class="comp-cell"><span class="comp-num">{_number(sector_score)}</span>'
             f'<span class="badge {s_tone}">{s_band}</span></div>'
-            f'{_score_bar_html(s_comp, compact=True)}'
+            f'{_score_bar_html(sector_score, compact=True)}'
             f'</td>'
             f'<td class="num">'
-            f'<div class="cell-main">{_number(s_text)}</div>'
+            f'{sector_text_value}'
             f'<div class="sub-text">狂热 {e_pct} · 恐慌 {p_pct}</div>'
             f'</td>'
             f'<td class="num">'
             f'<div class="cell-main">{_number(s_anchor_val)}</div>'
-            f'<div class="sub-text">{_anchor_hint(s_anchor_val)}</div>'
+            f'<div class="sub-text">{sector_anchor_note}</div>'
             f'</td>'
             f'<td class="num">{vol_cell}</td>'
             f'<td class="num">'
@@ -950,6 +983,16 @@ def render_daily_html(summary_json: str) -> str:
         f"当前已记录 {len(points)} / 21 个交易日样本"
         + ("（处于冷启动积累期，曲线将随每日收盘自动延展）" if len(points) < 5 else "")
     )
+    if weekend:
+        history_note = f"历史背景为 {len(summary['history'])} 个交易日，最末点为本周日社交观测"
+    metrics_heading = "周末大盘情绪指标" if weekend else "大盘三轨与合成总分"
+    metrics_subtitle = (
+        "社交文本极性与近 20 个交易日声量对照"
+        if weekend else "三轨并行观察：主观社交文本极性（轨①）× 讨论关注热度（轨②）× 客观盘面资金锚（轨③）"
+    )
+    sector_score_column = "文本极性" if weekend else "合成总分"
+    sector_text_column = "极端情绪占比" if weekend else "文本极性"
+    trend_heading = "近 20 个历史交易日及本周日趋势" if weekend else "近 20 个历史交易日及本日趋势"
 
     sources_section = _render_sources_section(summary, market_code)
     methodology_section = _render_methodology_details(market_code)
@@ -961,7 +1004,7 @@ def render_daily_html(summary_json: str) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{market}情绪日报 · {day}</title>
+  <title>{title} · {day}</title>
   <style>
     :root {{
       --bg: #f1f5f9;
@@ -1361,19 +1404,19 @@ def render_daily_html(summary_json: str) -> str:
   <header class="hero">
     <div class="hero-grid">
       <div>
-        <span class="kicker">{market}收盘情绪日报 · {html.escape(market_code)} · <time datetime="{day}">{day}</time></span>
-        <h1>{market}市场情绪温度报告</h1>
+        <span class="kicker">{kicker} · {html.escape(market_code)} · <time datetime="{day}">{day}</time></span>
+        <h1>{heading}</h1>
         <div class="hero-meta">
           <span>观察窗口：{window_human}</span>
-          <span>评分引擎：{scoring_badge}</span>
+          <span>评分引擎：{scoring_badge}</span>{session_note}
         </div>
       </div>
       <div class="hero-score">
         <div class="hero-score-label">
-          <span>大盘合成总分</span>
+          <span>{hero_name}</span>
           <span class="badge {hero_tone}">{hero_label}</span>
         </div>
-        <div class="hero-score-num">{_number(composite_score)}<small>/ 100</small></div>
+        <div class="hero-score-num">{_number(hero_score)}<small>/ 100</small></div>
         <div class="gauge-track"><span class="gauge-pin" style="left:{hero_pos:.1f}%"></span></div>
         <div class="gauge-labels"><span>0 恐慌</span><span>50 中性</span><span>100 狂热</span></div>
       </div>
@@ -1389,8 +1432,8 @@ def render_daily_html(summary_json: str) -> str:
   <section class="card">
     <div class="section-head">
       <div>
-        <h2>大盘三轨与合成总分</h2>
-        <p class="section-sub">三轨并行观察：主观社交文本极性（轨①）× 讨论关注热度（轨②）× 客观盘面资金锚（轨③）</p>
+        <h2>{metrics_heading}</h2>
+        <p class="section-sub">{metrics_subtitle}</p>
       </div>
     </div>
     {metrics_html}
@@ -1413,8 +1456,8 @@ def render_daily_html(summary_json: str) -> str:
       <thead>
         <tr>
           <th>风格板块与覆盖定义</th>
-          <th class="num">合成总分</th>
-          <th class="num">文本极性</th>
+          <th class="num">{sector_score_column}</th>
+          <th class="num">{sector_text_column}</th>
           <th class="num">客观盘面锚</th>
           <th class="num">20 日声量</th>
           <th class="num">打分 / 有效帖</th>
@@ -1431,7 +1474,7 @@ def render_daily_html(summary_json: str) -> str:
   <section class="card">
     <div class="section-head">
       <div>
-        <h2>近 20 个历史交易日及本日趋势</h2>
+        <h2>{trend_heading}</h2>
         <p class="section-sub">{history_note}</p>
       </div>
     </div>
