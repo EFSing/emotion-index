@@ -51,7 +51,9 @@ sudo install -o emotion-index -g emotion-index -m 0600 /path/to/authorized/rclon
 
 在环境文件设置 `RCLONE_CONFIG=/var/lib/emotion-index/rclone/rclone.conf`。从 `RCLONE_CONFIG_GDRIVE_TOKEN` 迁移时，配置好文件后移除该环境变量，使 rclone 从文件读取并持久化 OAuth Token。迁移已有 VPS 时，在计划任务空闲时执行，并使用同一把 `scheduled.lock` 防止同步期间更换配置。
 
-从仓库根目录执行以下安装命令。
+升级已有 VPS 时，先停止待更新的现有 `.timer`，并等待已经启动的采集或出报服务结束。对运行中的定时器更改 `OnCalendar` 并直接重载时，systemd 可能立即触发新日历中已经过去的时刻，即使配置了 `Persistent=false`。
+
+从仓库根目录执行以下安装命令。使用按需 RSSHub 的 VPS 在 `daemon-reload` 前，需为新增采集服务和现在包含采集步骤的 `emotion-index-cn-report.service` 沿用现有 RSSHub 的 `Wants=` 与 `After=` drop-in。
 
 ```sh
 sudo install -d -o emotion-index -g emotion-index -m 0700 /opt/emotion-index/.runtime/tmp
