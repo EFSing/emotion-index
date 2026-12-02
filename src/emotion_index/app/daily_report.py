@@ -164,7 +164,7 @@ def deliver_report(
             subject = f'{summary["market"]} 股市周日晚间情绪报告 · {summary["trading_date"]}'
             score = summary["text_emotion_index"]
             headline = f"大盘社交文本极性 {score:.2f} / 100" if score is not None else "大盘社交文本极性缺少可用数据"
-            body_lines = (f"{headline}（周末休市，无盘面锚）", subject)
+            body_lines = (subject, f"{headline}（周末休市，无盘面锚）")
         else:
             subject = f'{summary["market"]} 股市情绪日报 · {summary["trading_date"]}'
             score = summary["composite_score"]

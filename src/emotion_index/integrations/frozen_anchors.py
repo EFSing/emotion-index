@@ -75,8 +75,11 @@ def load_market_anchors(
             try:
                 snapshot = load_frozen_snapshot(path, identity=identity)
             except SNAPSHOT_ERRORS:
-                diagnostics["batches_invalid"] += 1
-                diagnostics["invalid_responses"] += 1
+                if utc_day == day:
+                    diagnostics["batches_invalid"] += 1
+                    diagnostics["invalid_responses"] += 1
+                continue
+            if market_local_date(market, snapshot.fetched_at) != day:
                 continue
             if snapshot.is_late_batch(cutoff_at):
                 diagnostics["batches_late"] += 1

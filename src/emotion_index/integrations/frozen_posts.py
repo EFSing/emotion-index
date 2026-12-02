@@ -73,12 +73,14 @@ def latest_capture_date(raw_market: Path) -> date:
 
 
 def has_session_capture(raw_market: Path, market: Market, day: date) -> bool:
-    return day in capture_dates(raw_market) or _has_verified_session_capture(raw_market, market, day)
+    return any(_session_capture_evidence(raw_market, market, day))
 
 
-def _has_verified_session_capture(raw_market: Path, market: Market, day: date) -> bool:
+def _session_capture_evidence(raw_market: Path, market: Market, day: date) -> tuple[bool, bool]:
+    """Check for a verified capture, with a corrupt same-UTC-day snapshot as a fallback."""
     if load_capture_receipts(raw_market, market, day):
-        return True
+        return True, False
+    invalid = False
     platforms = [path.name for path in raw_market.glob("*") if path.is_dir() and path.name != "_receipts"]
     for utc_day in exchange_utc_dates(market, day):
         for platform in platforms:
@@ -87,10 +89,12 @@ def _has_verified_session_capture(raw_market: Path, market: Market, day: date) -
                 try:
                     snapshot = load_frozen_snapshot(path, identity=identity)
                 except SNAPSHOT_ERRORS:
+                    if utc_day == day:
+                        invalid = True
                     continue
                 if market_local_date(market, snapshot.fetched_at) == day:
-                    return True
-    return False
+                    return True, False
+    return False, invalid
 
 
 def latest_report_date(raw_market: Path, market: Market, session: str) -> date:
@@ -104,13 +108,15 @@ def latest_report_date(raw_market: Path, market: Market, session: str) -> date:
         candidates = sorted((day for day in local_days if day.weekday() == 6), reverse=True)
     else:
         candidates = sorted((day for day in local_days if day.weekday() < 5), reverse=True)
+    latest_invalid = None
     for day in candidates:
-        if _has_verified_session_capture(raw_market, market, day):
+        verified, invalid = _session_capture_evidence(raw_market, market, day)
+        if verified:
             return day
-    # Preserve diagnostics for existing UTC-keyed captures with unusable data.
-    for day in candidates:
-        if day in utc_days:
-            return day
+        if invalid and latest_invalid is None:
+            latest_invalid = day
+    if latest_invalid is not None:
+        return latest_invalid
     raise ValueError("该市场暂无此会话的冻结快照。请先运行 capture。")
 
 

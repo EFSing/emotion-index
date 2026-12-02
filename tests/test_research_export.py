@@ -166,7 +166,7 @@ class ResearchExportTests(unittest.TestCase):
         self.freeze("us_anchor", "cboe:^VIX", CUTOFF, (
             b"DATE,OPEN,HIGH,LOW,CLOSE\n11/27/2026,11,12,11,11\n11/27/2026,11,12,11,12\n"
         ))
-        self.freeze("cn_anchor", "tencent:sh000300", CUTOFF, {"code": 0, "data": {"sh000300": {"day": [
+        self.freeze("cn_anchor", "tencent:sh000300", CUTOFF.replace(hour=8), {"code": 0, "data": {"sh000300": {"day": [
             [str(DAY), "1", "2", "3", "1", "50"],
             [str(DAY), "1", "3", "4", "1", "60"],
         ]}}}, market=Market.CN)

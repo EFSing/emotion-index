@@ -28,7 +28,7 @@ from emotion_index.integrations.capture import (
 )
 from emotion_index.integrations.deepseek_client import DeepSeekClient
 from emotion_index.integrations.frozen_anchors import load_market_anchors
-from emotion_index.integrations.frozen_posts import capture_dates, has_session_capture
+from emotion_index.integrations.frozen_posts import capture_dates, has_session_capture, latest_report_date
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import BARK_FLAGS, notify_report
 from emotion_index.integrations.providers.cn_flash import EASTMONEY_URL, SINA_URL, WSCN_URL
@@ -288,6 +288,51 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(report.summary["post_count"], 1)
         self.assertIn(XUEQIU_UNAUTHORIZED, report.summary["status_flags"])
         self.assertEqual(report.summary["audit"]["anchor"]["batches_late"], 1)
+
+    def test_cn_anchor_audit_only_counts_the_requested_exchange_day(self):
+        self.capture(Market.CN, CN_CAPTURE, append=True, scope="anchors")
+        raw = self.runtime / "data" / "raw" / "CN"
+        (raw / "cn_anchor" / f"{DAY}.json").write_text("{", encoding="utf-8")
+
+        next_capture = CN_CAPTURE + timedelta(days=1)
+        next_day = next_capture.date()
+        social = self.capture(Market.CN, next_capture, append=True, scope="social")
+        cutoff = parse_utc_timestamp(social["finished_at"], "finished_at")
+        with patch("emotion_index.app.daily_report.utc_now", return_value=cutoff), patch(
+            "emotion_index.app.scoring.utc_now", return_value=cutoff,
+        ):
+            report = report_market(Market.CN, self.runtime, capture_date=next_day)
+        missing = report.summary["audit"]["anchor"]
+        self.assertEqual(missing["status"], "SNAPSHOT_MISSING")
+        self.assertEqual((missing["batches_loaded"], missing["batches_invalid"], missing["invalid_responses"]),
+                         (0, 0, 0))
+
+        anchor = self.capture(Market.CN, next_capture + timedelta(minutes=5), append=True, scope="anchors")
+        _, _, _, late = load_market_anchors(raw, Market.CN, next_day, cutoff)
+        self.assertEqual((late["status"], late["batches_loaded"], late["batches_late"]),
+                         ("SNAPSHOT_AFTER_CUTOFF", 0, 1))
+        anchor_cutoff = parse_utc_timestamp(anchor["finished_at"], "finished_at")
+        _, _, _, loaded = load_market_anchors(raw, Market.CN, next_day, anchor_cutoff)
+        self.assertEqual((loaded["status"], loaded["batches_loaded"]), ("VERIFIED", 1))
+
+        (raw / "cn_anchor" / f"{next_day}.json").write_text("{", encoding="utf-8")
+        _, _, _, invalid = load_market_anchors(raw, Market.CN, next_day, cutoff)
+        self.assertEqual(invalid["status"], "SNAPSHOT_UNREADABLE_OR_INVALID")
+        self.assertEqual((invalid["batches_invalid"], invalid["invalid_responses"]), (1, 1))
+
+    def test_us_anchor_replay_does_not_count_next_exchange_day_as_late(self):
+        self.capture(Market.US, US_CAPTURE, append=True, scope="anchors")
+        next_capture = US_CAPTURE + timedelta(days=1)
+        next_session = self.capture(Market.US, next_capture, append=True, scope="anchors")
+        next_finish = parse_utc_timestamp(next_session["finished_at"], "finished_at")
+        raw = self.runtime / "data" / "raw" / "US"
+        for cutoff in (next_capture.replace(hour=0), next_finish):
+            with self.subTest(cutoff=cutoff):
+                _, _, latest, audit = load_market_anchors(raw, Market.US, DAY, cutoff)
+                self.assertEqual(audit["status"], "VERIFIED")
+                self.assertEqual((audit["batches_loaded"], audit["batches_late"], audit["late_responses"]),
+                                 (1, 0, 0))
+                self.assertLess(latest, next_capture)
 
     def test_us_and_cn_cli_reports_use_real_pipeline_with_mocked_external_services(self):
         us_receipt = self.capture(Market.US, US_CAPTURE, append=True, scope="all")
@@ -576,6 +621,52 @@ class DailyReportTests(unittest.TestCase):
             report = report_market(Market.US, self.runtime)
         self.assertEqual(report.summary["trading_date"], DAY.isoformat())
 
+    def test_us_previous_evening_captures_cannot_publish_empty_next_day_report(self):
+        next_day = DAY + timedelta(days=1)
+        for hour in (0, 3):
+            at = datetime.combine(next_day, time(hour, 30), timezone.utc)
+            self.capture(Market.US, at, append=True, scope="social")
+
+        raw = self.runtime / "data" / "raw" / "US"
+        self.assertEqual(capture_dates(raw), {next_day})
+        self.assertTrue(has_session_capture(raw, Market.US, DAY))
+        self.assertFalse(has_session_capture(raw, Market.US, next_day))
+        self.assertEqual(latest_report_date(raw, Market.US, "close"), DAY)
+
+        now = datetime.combine(next_day, time(17), timezone.utc)
+        with patch("emotion_index.integrations.capture.utc_now", return_value=now), patch(
+            "emotion_index.app.daily_report.utc_now", return_value=now,
+        ), patch("emotion_index.app.scoring.utc_now", return_value=now):
+            with self.assertRaisesRegex(ValueError, f"{next_day} 暂无冻结采集记录"):
+                report_market(Market.US, self.runtime, capture_date=next_day)
+            with (
+                patch("emotion_index.app.cli.report_market", partial(report_market, runtime=self.runtime)),
+                redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(SystemExit) as failed,
+            ):
+                main(["report", "--market", "US", "--current-session"])
+            self.assertEqual(failed.exception.code, 2)
+            self.assertIn(f"{next_day} 暂无冻结采集记录", errors.getvalue())
+        self.assertFalse((self.runtime / "artifacts" / "daily").exists())
+        self.assertFalse(EmotionLedger(Market.US, self.runtime).path.exists())
+
+        adjacent_utc_day = next_day + timedelta(days=1)
+        (raw / "bluesky" / f"{adjacent_utc_day}.json").write_text("{", encoding="utf-8")
+        self.assertFalse(has_session_capture(raw, Market.US, next_day))
+        self.assertEqual(latest_report_date(raw, Market.US, "close"), DAY)
+
+    def test_latest_close_requires_evidence_beyond_a_previous_sunday_capture(self):
+        sunday_capture = datetime.combine(DAY, time(0, 30), timezone.utc)
+        self.capture(Market.US, sunday_capture, append=True, scope="social")
+        raw = self.runtime / "data" / "raw" / "US"
+        with self.assertRaisesRegex(ValueError, "暂无此会话的冻结快照"):
+            latest_report_date(raw, Market.US, "close")
+        self.assertEqual(latest_report_date(raw, Market.US, "weekend"), DAY - timedelta(days=1))
+
+        (raw / "bluesky" / f"{DAY}.json").write_text("{", encoding="utf-8")
+        self.assertTrue(has_session_capture(raw, Market.US, DAY))
+        self.assertEqual(latest_report_date(raw, Market.US, "close"), DAY)
+
     def test_sunday_reports_use_independent_artifacts_and_read_only_ledger(self):
         day = DAY - timedelta(days=1)
         for market, at in ((Market.CN, datetime.combine(day, time(14, 30), timezone.utc)),
@@ -633,9 +724,12 @@ class DailyReportTests(unittest.TestCase):
                 if market is Market.US:
                     self.assertRegex(html, r"风格温度：.*最热.*文本极性.*最冷.*文本极性")
                 message = self.smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
-                self.assertEqual(message["Subject"], f"{market.value} 股市周日晚间情绪报告 · {day}")
+                subject = f"{market.value} 股市周日晚间情绪报告 · {day}"
+                self.assertEqual(message["Subject"], subject)
                 body = message.get_body(preferencelist=("plain",)).get_content()
-                self.assertTrue(body.startswith(f'大盘社交文本极性 {summary["text_emotion_index"]:.2f} / 100'))
+                self.assertEqual(body.splitlines()[:2], [
+                    subject, f'大盘社交文本极性 {summary["text_emotion_index"]:.2f} / 100（周末休市，无盘面锚）',
+                ])
 
     def test_weekend_cli_skips_weekdays_and_uses_social_scope(self):
         with patch("emotion_index.app.cli.capture_market") as capture, patch(
