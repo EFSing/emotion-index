@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from functools import partial
 from hashlib import sha256
@@ -15,7 +15,8 @@ from xml.etree import ElementTree
 from emotion_index.domain.market import Market, MarketSectors, MarketWeights, Sector
 from emotion_index.domain.models import SocialPost, parse_utc_timestamp
 from emotion_index.integrations.capture import (
-    SNAPSHOT_ERRORS, is_batch_filename, iter_platform_snapshot_paths, load_frozen_snapshot,
+    SNAPSHOT_ERRORS, exchange_utc_dates, is_batch_filename, iter_platform_snapshot_paths,
+    load_capture_receipts, load_frozen_snapshot, market_local_date,
 )
 from emotion_index.integrations.providers.cn_flash import EASTMONEY_ROWS, SINA_ROWS, WSCN_ROWS
 from emotion_index.integrations.providers.http import Response, read_json_rows
@@ -69,6 +70,54 @@ def latest_capture_date(raw_market: Path) -> date:
     if not dates:
         raise ValueError("该市场暂无冻结快照。请先运行 capture。")
     return max(dates)
+
+
+def has_session_capture(raw_market: Path, market: Market, day: date) -> bool:
+    return any(_session_capture_evidence(raw_market, market, day))
+
+
+def _session_capture_evidence(raw_market: Path, market: Market, day: date) -> tuple[bool, bool]:
+    """Check for a verified capture, with a corrupt same-UTC-day snapshot as a fallback."""
+    if load_capture_receipts(raw_market, market, day):
+        return True, False
+    invalid = False
+    platforms = [path.name for path in raw_market.glob("*") if path.is_dir() and path.name != "_receipts"]
+    for utc_day in exchange_utc_dates(market, day):
+        for platform in platforms:
+            identity = {"market": market.value, "platform": platform, "capture_date": utc_day.isoformat()}
+            for path in iter_platform_snapshot_paths(raw_market, platform, utc_day):
+                try:
+                    snapshot = load_frozen_snapshot(path, identity=identity)
+                except SNAPSHOT_ERRORS:
+                    if utc_day == day:
+                        invalid = True
+                    continue
+                if market_local_date(market, snapshot.fetched_at) == day:
+                    return True, False
+    return False, invalid
+
+
+def latest_report_date(raw_market: Path, market: Market, session: str) -> date:
+    """Resolve the latest report date from UTC storage and verified local observations."""
+    utc_days = capture_dates(raw_market)
+    local_days = {
+        market_local_date(market, datetime.combine(day, boundary, timezone.utc))
+        for day in utc_days for boundary in (time.min, time.max)
+    }
+    if session == "weekend":
+        candidates = sorted((day for day in local_days if day.weekday() == 6), reverse=True)
+    else:
+        candidates = sorted((day for day in local_days if day.weekday() < 5), reverse=True)
+    latest_invalid = None
+    for day in candidates:
+        verified, invalid = _session_capture_evidence(raw_market, market, day)
+        if verified:
+            return day
+        if invalid and latest_invalid is None:
+            latest_invalid = day
+    if latest_invalid is not None:
+        return latest_invalid
+    raise ValueError("该市场暂无此会话的冻结快照。请先运行 capture。")
 
 
 def utc_date_span(start_day: date, end_day: date) -> tuple[date, ...]:
@@ -186,12 +235,12 @@ def load_market_posts(
                         counts["invalid_responses"] += 1
                         continue
                     observed_at = snapshot.fetched_at if snapshot.schema_version == 2 else response.fetched_at
-                    if latest is None or observed_at > latest:
-                        latest = observed_at
                     in_window = (
                         (window_start is None or window_start <= response.fetched_at)
                         and (cutoff_at is None or response.fetched_at <= cutoff_at)
                     )
+                    if in_window and (latest is None or observed_at > latest):
+                        latest = observed_at
                     _collect_posts(posts, counts, platform, market, response, tracked_symbols, in_window)
         if counts["batches_loaded"]:
             counts["status"] = "VERIFIED"

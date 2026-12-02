@@ -1,5 +1,5 @@
 [Unit]
-Description=Capture intraday US emotion index social feeds
+Description=Capture US emotion index social feeds before, during and after trading
 Wants=network-online.target
 After=network-online.target
 

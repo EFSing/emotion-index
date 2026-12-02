@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 
 from emotion_index.app.scoring import collect_market_scores
 from emotion_index.domain.ledger import LedgerEntry
 from emotion_index.domain.market import Market, Sector, VolumeFlag
 from emotion_index.domain.models import parse_utc_timestamp
-from emotion_index.integrations.capture import load_capture_receipts, utc_now
+from emotion_index.integrations.capture import (
+    REPORT_SESSIONS, load_capture_receipts, market_local_date, market_session_utc_bounds, utc_now,
+)
 from emotion_index.integrations.file_lock import file_lock
 from emotion_index.integrations.frozen_anchors import load_market_anchors
-from emotion_index.integrations.frozen_posts import capture_dates, latest_capture_date
+from emotion_index.integrations.frozen_posts import has_session_capture, latest_report_date
 from emotion_index.integrations.gdrive_sync import prune_raw_snapshots, sync_to_gdrive
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import notify_report
+from emotion_index.integrations.research_export import POINT_IN_TIME
 from emotion_index.integrations.storage import (
     atomic_publish_bytes, atomic_publish_html, read_optional_bytes, remove_if_present,
 )
@@ -38,17 +41,29 @@ class DailyReport:
 def _build_summary(
     runtime: Path, market: Market, day: date, ledger: EmotionLedger,
     cutoff_at: datetime | None, window_start: datetime | None, daily_limit: int | None, allow_peak: bool,
+    session: str,
 ) -> dict:
+    if session not in REPORT_SESSIONS:
+        raise ValueError("session must be close or weekend")
     now = utc_now()
     raw_market = runtime / "data" / "raw" / market.value
     receipts = load_capture_receipts(raw_market, market, day)
+    _, session_end = market_session_utc_bounds(market, day)
+    probe_cutoff = min(now, session_end)
     if cutoff_at is None:
-        cutoff_at = max((receipt.finished_at for receipt in receipts if receipt.finished_at <= now), default=None)
+        cutoff_at = max((receipt.finished_at for receipt in receipts if receipt.finished_at <= probe_cutoff), default=None)
 
-    series, cnn, latest_anchor, anchor_audit = load_market_anchors(raw_market, market, day, cutoff_at or now)
+    if session == "weekend":
+        series, cnn, latest_anchor = (), None, None
+        anchor_audit = {
+            "status": "WEEKEND_MARKET_CLOSED", "eligible_observations": [], "late_responses": 0,
+            "invalid_responses": 0, "batches_loaded": 0, "batches_invalid": 0, "batches_late": 0,
+        }
+    else:
+        series, cnn, latest_anchor, anchor_audit = load_market_anchors(raw_market, market, day, cutoff_at or probe_cutoff)
     scored = collect_market_scores(
         market, runtime, capture_date=day, cutoff_at=cutoff_at, window_start=window_start,
-        daily_limit=daily_limit, allow_peak=allow_peak, latest_observation=latest_anchor, session="close",
+        daily_limit=daily_limit, allow_peak=allow_peak, latest_observation=latest_anchor, session=session,
     )
     cutoff_at = scored.audit.window.cutoff_at
     anchors = build_market_anchors(market, day, cutoff_at, series, cnn)
@@ -67,7 +82,10 @@ def _build_summary(
     ]
     capture_flags = eligible_receipts[-1].flags if eligible_receipts else ()
     audit_json = json.dumps({"scoring": scoring_audit, "anchor": anchor_audit, "apewisdom_heat": heat}, allow_nan=False)
-    return daily_summary(snapshot, history, audit_json, capture_flags)
+    summary = daily_summary(snapshot, history, audit_json, capture_flags)
+    if session == "weekend":
+        summary["provenance"] = POINT_IN_TIME
+    return summary
 
 
 def _ledger_entry(summary: dict) -> LedgerEntry:
@@ -88,16 +106,18 @@ def _ledger_entry(summary: dict) -> LedgerEntry:
 def report_market(
     market: Market, runtime: Path = Path(".runtime"), *, capture_date: date | None = None,
     cutoff_at: datetime | None = None, window_start: datetime | None = None,
-    daily_limit: int | None = None, allow_peak: bool = False,
+    daily_limit: int | None = None, allow_peak: bool = False, session: str = "close",
 ) -> DailyReport:
+    if session not in REPORT_SESSIONS:
+        raise ValueError("session must be close or weekend")
     raw_market = runtime / "data" / "raw" / market.value
-    day = capture_date or latest_capture_date(raw_market)
-    if cutoff_at is not None:
-        if cutoff_at.utcoffset() is None or cutoff_at.astimezone(timezone.utc).date() < day:
-            raise ValueError("--cutoff-at 必须带时区，且不得早于所选 UTC 采集日。")
+    day = capture_date or latest_report_date(raw_market, market, session)
+    if cutoff_at is not None and (cutoff_at.utcoffset() is None or market_local_date(market, cutoff_at) < day):
+        raise ValueError("--cutoff-at 必须带时区，且不得早于所选交易所本地日期。")
     output = runtime / "artifacts" / "daily"
-    html_path = output / f"EMOTION_{market.value}_{day}_close.html"
-    summary_path = output / f"emotion_summary_{market.value}_{day}.json"
+    html_path = output / f"EMOTION_{market.value}_{day}_{session}.html"
+    suffix = "_weekend" if session == "weekend" else ""
+    summary_path = output / f"emotion_summary_{market.value}_{day}{suffix}.json"
     pending = runtime / "tmp" / "daily" / summary_path.name
     ledger = EmotionLedger(market, runtime)
     with file_lock(runtime / "tmp" / f"report-{market.value}.lock"):
@@ -105,16 +125,16 @@ def report_market(
         if content is None:
             content = read_optional_bytes(pending)
         if content is None:
-            if day not in capture_dates(raw_market):
+            if not has_session_capture(raw_market, market, day):
                 raise ValueError(f"{market.value} {day} 暂无冻结采集记录。")
-            summary = _build_summary(runtime, market, day, ledger, cutoff_at, window_start, daily_limit, allow_peak)
+            summary = _build_summary(runtime, market, day, ledger, cutoff_at, window_start, daily_limit, allow_peak, session)
             content = (json.dumps(summary, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
             # Freeze the exact computation across interruptions before making public files visible.
             atomic_publish_bytes(pending, content)
         else:
             summary = json.loads(content)
             if (summary["schema_version"], summary["market"], summary["trading_date"], summary["session"]) != (
-                2, market.value, day.isoformat(), "close",
+                2, market.value, day.isoformat(), session,
             ):
                 raise ValueError("日报快照身份不匹配。")
             for name, requested in (("cutoff_at", cutoff_at), ("window_start", window_start)):
@@ -122,7 +142,8 @@ def report_market(
                     raise ValueError(f"日报已冻结，{name} 与现有快照冲突。")
         html = render_daily_html(content.decode("utf-8"))
         atomic_publish_html(html_path, html)
-        ledger.upsert(_ledger_entry(summary))
+        if session == "close":
+            ledger.upsert(_ledger_entry(summary))
         # Consumers use the immutable summary as the publication marker.
         atomic_publish_bytes(summary_path, content)
         remove_if_present(pending)
@@ -139,10 +160,17 @@ def deliver_report(
         flags = list(summary["status_flags"]) + list(summary["divergence_flags"])
         for sector in summary["sectors"].values():
             flags.extend(sector["divergence_flags"])
-        subject = f'{summary["market"]} 股市情绪日报 · {summary["trading_date"]}'
-        score = summary["composite_score"]
-        headline = f"大盘合成总分 {score:.2f} / 100" if score is not None else "大盘合成总分缺少可用数据"
-        body = "\n".join((subject, headline, f'有效帖子 {summary["post_count"]} 条', *sorted(set(flags))))
+        if summary["session"] == "weekend":
+            subject = f'{summary["market"]} 股市周日晚间情绪报告 · {summary["trading_date"]}'
+            score = summary["text_emotion_index"]
+            headline = f"大盘社交文本极性 {score:.2f} / 100" if score is not None else "大盘社交文本极性缺少可用数据"
+            body_lines = (subject, f"{headline}（周末休市，无盘面锚）")
+        else:
+            subject = f'{summary["market"]} 股市情绪日报 · {summary["trading_date"]}'
+            score = summary["composite_score"]
+            headline = f"大盘合成总分 {score:.2f} / 100" if score is not None else "大盘合成总分缺少可用数据"
+            body_lines = (subject, headline)
+        body = "\n".join((*body_lines, f'有效帖子 {summary["post_count"]} 条', *sorted(set(flags))))
         try:
             notify_report(subject, body, report.html, report.html_path.name, tuple(flags))
         except OSError as error:

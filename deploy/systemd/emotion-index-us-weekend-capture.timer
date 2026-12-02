@@ -1,0 +1,12 @@
+[Unit]
+Description=Capture US Sunday emotion index social feeds
+
+[Timer]
+OnCalendar=Sun *-*-* 12:00:00 America/New_York
+OnCalendar=Sun *-*-* 16:00:00 America/New_York
+OnCalendar=Sun *-*-* 18:45:00 America/New_York
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

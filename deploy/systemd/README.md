@@ -2,13 +2,20 @@
 
 | 服务 | 调度 | 工作 |
 | --- | --- | --- |
-| `emotion-index-cn-intraday` | 周一至周五 09:30、11:35、13:30、15:05，`Asia/Shanghai` | 追加冻结 A 股社交与快讯批次 |
+| `emotion-index-cn-intraday` | 周一至周五 08:15、09:30、11:35、13:30、15:05、18:30、20:30，`Asia/Shanghai` | 追加冻结 A 股盘前、盘中和晚间社交与快讯批次 |
 | `emotion-index-cn-capture` | 周一至周五 16:00，`Asia/Shanghai` | 追加冻结 A 股社交与盘面锚批次 |
-| `emotion-index-cn-report` | 周一至周五 18:05，`Asia/Shanghai` | 合并默认 24 小时窗口中的冻结记录，在谷值窗口打分并交付 |
-| `emotion-index-us-intraday` | 周一至周五 09:30、12:30、15:30，`America/New_York` | 追加冻结美股社交与快讯批次 |
-| `emotion-index-us-daily` | 周一至周五 17:30，`America/New_York` | 追加冻结美股社交与盘面锚批次，再打分并交付。美股定时器随夏令时自动调整 |
+| `emotion-index-cn-report` | 周一至周五 22:30，`Asia/Shanghai` | 追加终批社交采集，在谷值窗口打分并交付交易日报 |
+| `emotion-index-cn-weekend-capture` | 周日 12:00、16:00、19:30，`Asia/Shanghai` | 追加冻结 A 股周日社交批次 |
+| `emotion-index-cn-weekend-report` | 周日 22:30，`Asia/Shanghai` | 追加终批社交采集并交付周日晚间报告 |
+| `emotion-index-us-intraday` | 周一至周五 07:00、09:30、12:30、15:30、18:45、22:30，`America/New_York` | 追加冻结美股盘前、盘中和晚间社交与快讯批次 |
+| `emotion-index-us-capture` | 周一至周五 17:30，`America/New_York` | 追加冻结美股社交与盘面锚批次 |
+| `emotion-index-us-daily` | 周二至周六 08:30，`Asia/Shanghai` | 追加终批社交采集，打分并交付美东前一交易日的报告 |
+| `emotion-index-us-weekend-capture` | 周日 12:00、16:00、18:45，`America/New_York` | 追加冻结美股周日社交批次 |
+| `emotion-index-us-weekend-report` | 周一 08:30，`Asia/Shanghai` | 追加终批社交采集并交付美东周日晚间报告 |
 
-服务仅处理当前交易日。定时器跳过周末，交易所休市日用环境变量维护。机器错过计划时刻时，定时器跳过补触发。默认以该轮采集收据的完成时间为 `cutoff_at`，所以 16:00 开始采集的样本通常在 16:00 之后才可见。需要严格按 16:00 回放时，可为指定交易日传入 `--cutoff-at YYYY-MM-DDT16:00:00+08:00`，晚于截止时间的样本会被排除；一个交易日只冻结一份日报。
+`--current-session` 按交易所本地日期选择会话。`close` 只处理工作日并遵循各市场休市配置，`weekend` 只处理交易所当地周日。北京时间 08:30 对应 UTC 00:30 和美东前一日 19:30 EST 或 20:30 EDT，距离北京时间 09:00 高峰门禁还有 30 分钟。每次 DeepSeek 请求仍由谷值门禁检查。机器错过计划时刻时，定时器跳过补触发。
+
+出报默认以该会话最后一轮有效采集收据的完成时间为 `cutoff_at`，回放最近 24 小时。没有收据时，从交易所本地日期覆盖的 UTC 批次探测最近的已冻结观测。需要严格按 A 股 16:00 回放时，可传入 `--capture-date YYYY-MM-DD --cutoff-at YYYY-MM-DDT16:00:00+08:00`，晚于截止时间的样本会被排除。每个日期与会话各冻结一份报告。
 
 手工运行 `emotion-index capture --market CN --append --scope social` 可追加盘中批次，`--scope anchors` 只采盘面锚。默认命令继续生成单日快照，日报兼容读取两种格式。批次按 UTC 日期归档到 `raw/<市场>/<平台>/<日期>/<HHMMSSZ>_<hex8>.json`。回放跨 UTC 零点读取，并保留同帖最早可见的内容和互动数据。
 
@@ -21,6 +28,7 @@
 | 环境变量 | 用途 |
 | --- | --- |
 | `DEEPSEEK_API_KEY`、`EMOTION_INDEX_DEEPSEEK_HOLIDAYS` | DeepSeek 凭证及中国法定节假日，后者使用逗号分隔的 ISO 日期 |
+| `EMOTION_INDEX_DAILY_LIMIT` | 可选，覆盖每个北京时间计费日、每市场默认 500 条的 DeepSeek 配额。默认配额下四个风格板块各预留 35 条 |
 | `EMOTION_INDEX_CN_MARKET_HOLIDAYS`、`EMOTION_INDEX_US_MARKET_HOLIDAYS` | 两个交易所的额外休市日，使用逗号分隔的 ISO 日期 |
 | `EMOTION_INDEX_RSSHUB_BASE_URL` | 可选的自托管 RSSHub 基址，启用 `configs/feeds.json` 中的各市场默认路由 |
 | `EMOTION_INDEX_RSS_<US或CN>_<来源>_URL`、对应的 `_COOKIE` | 显式 RSS/RSSHub 地址及可选认证。URL 用逗号或换行分隔，可覆盖对应的默认路由。来源键包括 `XUEQIU`、`XUEQIU_USER`、`CLS`、`WALLSTREETCN`、`JIN10`，以及 CN 的 `SINA`、`GELONGHUI`、`JISILU` |
@@ -51,17 +59,20 @@ sudo install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/system
 sudo systemd-analyze verify /etc/systemd/system/emotion-index-*.service /etc/systemd/system/emotion-index-*.timer
 sudo systemctl daemon-reload
 sudo systemctl enable --now emotion-index-cn-intraday.timer emotion-index-cn-capture.timer emotion-index-cn-report.timer \
-  emotion-index-us-intraday.timer emotion-index-us-daily.timer
+  emotion-index-cn-weekend-capture.timer emotion-index-cn-weekend-report.timer \
+  emotion-index-us-intraday.timer emotion-index-us-capture.timer emotion-index-us-daily.timer \
+  emotion-index-us-weekend-capture.timer emotion-index-us-weekend-report.timer
 systemctl list-timers 'emotion-index-*'
 ```
 
-查看运行日志可用 `journalctl -u emotion-index-cn-report -u emotion-index-us-daily`。当天采集缺失时，计划出报会报错并保留已有日报。手工补报使用 `emotion-index report --market CN --capture-date YYYY-MM-DD`。对接交付前，可带上 `--sync --dry-run` 查看归档计划。该模式仍生成本地日报，并跳过通知、远端写入和本地清理。
+查看运行日志可用 `journalctl -u emotion-index-cn-report -u emotion-index-us-daily`。当前会话采集缺失时，计划出报会报错并保留已有报告。手工补报使用 `emotion-index report --market CN --capture-date YYYY-MM-DD`，补报周日时加 `--session weekend`。对接交付前，可带上 `--sync --dry-run` 查看归档计划。该模式仍生成本地报告，并跳过通知、远端写入和本地清理。
 
 如果 VPS 将 RSSHub 部署为 `StopWhenUnneeded=yes` 的按需服务，最后一个采集任务结束后，RSSHub 应回到 `inactive (dead)` 且 `Result=success`。当前 VPS 通过 `30-graceful-stop.conf` 让容器内的 Node 直接接收 `SIGTERM`，由 `/usr/local/libexec/emotion-index-rsshub-entrypoint.mjs` 关闭 HTTP 服务后退出。升级固定镜像时，复验 `/healthz`、实际 RSS 路由和容器退出码 `0`。
 
 ## 日报契约与归档
 
 - 本地 HTML 为 `.runtime/artifacts/daily/EMOTION_<market>_<YYYY-MM-DD>_close.html`。下游以同目录 `emotion_summary_<market>_<YYYY-MM-DD>.json` 的出现作为发布完成标记。HTML 和账本先落盘，JSON 最后原子发布。中断后用同样的命令可恢复至同一份冻结结果。重试通知可能重复投递。
+- 周日晚间报告单独发布 `EMOTION_<market>_<YYYY-MM-DD>_weekend.html` 和 `emotion_summary_<market>_<YYYY-MM-DD>_weekend.json`，其中日期为交易所当地周日。报告展示社交文本极性和按最近 20 个交易日计算的声量对照。周末仅采集社交源，历史账本用于只读回放。
 - JSON `schema_version=2`。大盘三轨和 `composite_score` 位于顶层，`sectors` 以四个板块枚举为键。缺失数值为 `null`。声量使用截止时可见的可用帖子数，历史读取排除本日和晚于截止的记录。无可用文本来源的日报保留趋势记录，但该日不进入声量基线。HTML 内的 `emotion-index-audit` JSON 与同日摘要相同。
 - Bluesky 每轮通过 AppView 读取 Stock Market、Trading 和 BlueStocks 三条面向多作者的公开讨论流。筛选与美股相关的原创帖，按帖子去重，并用 `configs/sectors.json` 的标的归属分配板块。该样本受各讨论流的选帖规则影响。
 - 雪球采集应配置获授权的市场讨论源。没有此类来源时，保留缺源状态并按可用来源重算权重。
@@ -71,6 +82,6 @@ systemctl list-timers 'emotion-index-*'
 
 ## 研究数据运维
 
-按需从项目根目录运行 `emotion-index export --market US --format both`，可用 `--start` 和 `--end` 限制 UTC 采集日期。下一次成功的 rclone 归档会同步已发布的研究 SQLite 和 JSONL。
+按需从项目根目录运行 `emotion-index export --market US --format both`，可用 `--start` 和 `--end` 限制导出日期。有报告时按报告标注的交易所本地日期与观察窗口导出，其余日期采用 UTC 采集日。研究表 `daily_summary.session` 标识 `close` 或 `weekend`，同一天优先使用 `close`。下一次成功的 rclone 归档会同步已发布的研究 SQLite 和 JSONL。
 
 `emotion-index backfill` 由研究人员手动运行，默认用词典打分。回溯分析结果随 `artifacts/research/` 归档，原始响应和回溯打分缓存留在本机 `.runtime/data/research_backfill/`。恢复时将 `backfill_*` 分析文件放回 `artifacts/research/<market>/`，保留 `POST_HOC_UNVERIFIED` 标签。

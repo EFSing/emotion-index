@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish the CN Sunday evening emotion index report
+
+[Timer]
+OnCalendar=Sun *-*-* 22:30:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

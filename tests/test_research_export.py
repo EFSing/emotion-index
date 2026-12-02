@@ -3,7 +3,8 @@ import json
 import sqlite3
 import unittest
 from contextlib import closing, redirect_stdout
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -13,9 +14,10 @@ from emotion_index.app.daily_report import report_market
 from emotion_index.app.research_export import export_research
 from emotion_index.domain.market import Market
 from emotion_index.integrations.capture import _encode_response
-from emotion_index.integrations.deepseek_client import DeepSeekScore
+from emotion_index.integrations.deepseek_client import DeepSeekClient, DeepSeekScore
 from emotion_index.integrations.gdrive_sync import sync_to_gdrive
 from emotion_index.integrations.providers.http import Response
+from emotion_index.integrations.research_export import read_daily_summary, summary_dates
 from emotion_index.integrations.score_cache import ScoreCache, content_hash
 
 CUTOFF = datetime(2026, 11, 27, 21, tzinfo=timezone.utc)
@@ -164,7 +166,7 @@ class ResearchExportTests(unittest.TestCase):
         self.freeze("us_anchor", "cboe:^VIX", CUTOFF, (
             b"DATE,OPEN,HIGH,LOW,CLOSE\n11/27/2026,11,12,11,11\n11/27/2026,11,12,11,12\n"
         ))
-        self.freeze("cn_anchor", "tencent:sh000300", CUTOFF, {"code": 0, "data": {"sh000300": {"day": [
+        self.freeze("cn_anchor", "tencent:sh000300", CUTOFF.replace(hour=8), {"code": 0, "data": {"sh000300": {"day": [
             [str(DAY), "1", "2", "3", "1", "50"],
             [str(DAY), "1", "3", "4", "1", "60"],
         ]}}}, market=Market.CN)
@@ -175,6 +177,58 @@ class ResearchExportTests(unittest.TestCase):
                 with closing(sqlite3.connect(database)) as connection:
                     rows = connection.execute("SELECT symbol, source, close, volume FROM market_anchors").fetchall()
                 self.assertEqual(rows, [expected])
+
+    def test_export_uses_close_and_weekend_summaries_across_utc_midnight(self):
+        weekend_day = DAY + timedelta(days=2)
+        now = NOW + timedelta(days=3)
+        reports = {}
+        for session, day in (("close", DAY), ("weekend", weekend_day)):
+            stamp = datetime.combine(day + timedelta(days=1), time(0, 30), timezone.utc)
+            post = self.post(session, f"{session} bullish $SPY", 1)
+            post["created_at"] = (stamp - timedelta(minutes=10)).isoformat()
+            self.freeze("stocktwits", "SPY", stamp, {"messages": [post]})
+            # A matching bar in raw data must still be ignored for a weekend summary.
+            self.freeze("us_anchor", "yahoo:SPY", stamp, {"chart": {"result": [{
+                "timestamp": [datetime.combine(day, time(14, 30), timezone.utc).timestamp()],
+                "indicators": {"quote": [{"close": [600.0], "volume": [1000]}]},
+            }]}})
+            with patch("emotion_index.app.daily_report.utc_now", return_value=now), patch(
+                "emotion_index.app.scoring.utc_now", return_value=now,
+            ), patch(
+                "emotion_index.app.scoring.DeepSeekClient",
+                partial(DeepSeekClient, clock=lambda: stamp, holidays=frozenset()),
+            ), patch.dict("os.environ", {"DEEPSEEK_API_KEY": ""}):
+                reports[session] = report_market(Market.US, self.runtime, capture_date=day, session=session)
+            self.assertEqual(reports[session].summary["cutoff_at"], stamp.isoformat())
+
+        self.assertEqual(summary_dates(self.runtime, Market.US), {DAY, weekend_day})
+        with patch("emotion_index.app.research_export.utc_now", return_value=now):
+            database, jsonl = export_research(Market.US, self.runtime, start=DAY, end=weekend_day,
+                                              output_format="both")
+        with closing(sqlite3.connect(database)) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT trading_date, session, count(*) FROM daily_summary GROUP BY trading_date, session "
+                "ORDER BY trading_date",
+            ).fetchall(), [(DAY.isoformat(), "close", 5), (weekend_day.isoformat(), "weekend", 5)])
+            self.assertEqual(connection.execute(
+                "SELECT trading_date, post_id FROM posts WHERE trading_date IN (?, ?) ORDER BY trading_date",
+                (DAY.isoformat(), weekend_day.isoformat()),
+            ).fetchall(), [(DAY.isoformat(), "close"), (weekend_day.isoformat(), "weekend")])
+            self.assertEqual(connection.execute("SELECT trading_date FROM market_anchors").fetchall(),
+                             [(DAY.isoformat(),)])
+        exported = [json.loads(line) for line in jsonl.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual({row["session"] for row in exported if row["table"] == "daily_summary"}, {"close", "weekend"})
+
+        weekend_path = reports["weekend"].summary_path
+        invalid = dict(reports["weekend"].summary)
+        invalid.pop("provenance")
+        weekend_path.write_text(json.dumps(invalid), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Invalid point-in-time daily summary"):
+            read_daily_summary(self.runtime, Market.US, weekend_day)
+        close_path = weekend_path.with_name(f"emotion_summary_US_{weekend_day}.json")
+        close_path.write_text(json.dumps({**invalid, "session": "close"}), encoding="utf-8")
+        self.assertEqual(read_daily_summary(self.runtime, Market.US, weekend_day)["session"], "close")
+        self.network.assert_not_called()
 
     def test_cli_arguments_and_research_rclone_sidecar_filter(self):
         with patch("emotion_index.app.cli.export_research", return_value=(Path("fixture.jsonl"),)) as export:

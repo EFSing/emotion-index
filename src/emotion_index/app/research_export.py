@@ -9,7 +9,7 @@ from typing import Iterator
 from emotion_index.app.scoring import _deduplicate
 from emotion_index.domain.market import Market, Sector
 from emotion_index.domain.models import parse_utc_timestamp
-from emotion_index.integrations.capture import utc_now
+from emotion_index.integrations.capture import market_local_date, utc_now
 from emotion_index.integrations.frozen_anchors import load_market_anchors
 from emotion_index.integrations.frozen_posts import (
     capture_dates, load_apewisdom_heat, load_market_config, load_market_posts, utc_date_span,
@@ -34,7 +34,7 @@ def _daily_rows(summary: dict, fields: dict, cutoff: datetime) -> Iterator[tuple
         if anchor and parse_utc_timestamp(anchor["available_at"], "anchor available_at") > cutoff:
             raise ValueError("Daily summary contains an anchor after its cutoff")
         yield "daily_summary", {
-            **fields, "sector": sector.value, "window_start": summary["window_start"],
+            **fields, "sector": sector.value, "session": summary["session"], "window_start": summary["window_start"],
             "scoring_mode": summary["scoring_mode"],
             **{name: track[name] for name in SUMMARY_FIELDS},
             "anchor_score": anchor["anchor_score"] if anchor else None,
@@ -57,7 +57,7 @@ def _live_rows(
         if summary is not None:
             cutoff = parse_utc_timestamp(summary["cutoff_at"], "cutoff_at")
             start = parse_utc_timestamp(summary["window_start"], "window_start")
-            if not start < cutoff <= now or cutoff.date() < day:
+            if not start < cutoff <= now or max(cutoff.date(), market_local_date(market, cutoff)) < day:
                 raise ValueError(f"Invalid point-in-time daily window for {market.value} {day}")
         if cutoff < start:
             continue
@@ -94,18 +94,19 @@ def _live_rows(
                 "was_llm_scored": scored_keys[key],
             }
 
-        series, _, _, diagnostics = load_market_anchors(raw_market, market, day, cutoff)
-        for item in series:
-            bar = next((bar for bar in reversed(item.bars) if bar.trading_date == day), None)
-            if bar is None:
-                continue
-            source = "tencent" if market is Market.CN else "yahoo"
-            if item.symbol == "^VIX":
-                source = diagnostics.get("vix_source", source)
-            yield "market_anchors", {
-                **fields, "symbol": item.symbol, "source": source, "close": bar.close, "volume": bar.volume,
-                "available_at": item.available_at.isoformat(),
-            }
+        if summary is None or summary["session"] == "close":
+            series, _, _, diagnostics = load_market_anchors(raw_market, market, day, cutoff)
+            for item in series:
+                bar = next((bar for bar in reversed(item.bars) if bar.trading_date == day), None)
+                if bar is None:
+                    continue
+                source = "tencent" if market is Market.CN else "yahoo"
+                if item.symbol == "^VIX":
+                    source = diagnostics.get("vix_source", source)
+                yield "market_anchors", {
+                    **fields, "symbol": item.symbol, "source": source, "close": bar.close, "volume": bar.volume,
+                    "available_at": item.available_at.isoformat(),
+                }
         heat = load_apewisdom_heat(raw_market, load_days, cutoff, sectors, window_start=start)
         for ticker in heat["tickers"][:300]:
             yield "apewisdom_heat", {**fields, **ticker}

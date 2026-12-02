@@ -1,11 +1,14 @@
 [Unit]
-Description=Capture CN emotion index social feeds during the trading day
+Description=Capture CN emotion index social feeds before, during and after trading
 
 [Timer]
+OnCalendar=Mon..Fri *-*-* 08:15:00 Asia/Shanghai
 OnCalendar=Mon..Fri *-*-* 09:30:00 Asia/Shanghai
 OnCalendar=Mon..Fri *-*-* 11:35:00 Asia/Shanghai
 OnCalendar=Mon..Fri *-*-* 13:30:00 Asia/Shanghai
 OnCalendar=Mon..Fri *-*-* 15:05:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 18:30:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 20:30:00 Asia/Shanghai
 AccuracySec=1s
 Persistent=false
 

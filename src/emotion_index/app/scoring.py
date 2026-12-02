@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
 from emotion_index.domain.market import Market, MarketPost, MarketSourceAudit, MarketWeights, PostSentiment, Sector
 from emotion_index.domain.models import ObservationWindow, SocialPost
-from emotion_index.integrations.capture import utc_now
+from emotion_index.integrations.capture import exchange_utc_dates, market_local_date, market_session_utc_bounds, utc_now
 from emotion_index.integrations.deepseek_client import (
     DEFAULT_DAILY_LIMIT, MAX_BATCH_SIZE, MIN_BATCH_SIZE, MODEL_NAME, PROMPT_VERSION, DeepSeekClient,
     DeepSeekScore, DeepSeekUnavailable, configured_daily_limit,
@@ -27,7 +27,7 @@ from emotion_index.sources.filter import route_market_post, select_market_posts
 
 DEEPSEEK_MODE = "DEEPSEEK"
 QUOTA_UNAVAILABLE = "DEEPSEEK_DAILY_QUOTA_EXHAUSTED_OR_ALREADY_SUBMITTED"
-SECTOR_SLOTS_AT_DEFAULT_LIMIT = 20
+SECTOR_SLOTS_AT_DEFAULT_LIMIT = 35
 
 
 def _rank_key(item: MarketPost) -> tuple[float, float, str, str]:
@@ -212,12 +212,19 @@ def collect_market_scores(
     raw_market = runtime / "data" / "raw" / market.value
     day = capture_date or latest_capture_date(raw_market)
     now = utc_now()
-    if day > now.date():
-        raise ValueError("--capture-date 晚于当前 UTC 日期。")
+    if day > max(now.date(), market_local_date(market, now)):
+        raise ValueError("--capture-date 晚于当前 UTC 日期及交易所本地日期。")
     if cutoff_at is None:
-        _, latest, _ = load_market_posts(raw_market, market, day, weights.platforms, sectors, cutoff_at=now)
-        observed = [stamp for stamp in (latest, latest_observation) if stamp is not None]
-        cutoff_at = min(now, max(observed, default=datetime.combine(day, time.max, timezone.utc)))
+        session_start, session_end = market_session_utc_bounds(market, day)
+        probe_cutoff = min(now, session_end)
+        probe_days = tuple(utc_day for utc_day in exchange_utc_dates(market, day) if utc_day <= now.date())
+        _, latest, _ = load_market_posts(
+            raw_market, market, day, weights.platforms, sectors,
+            days=probe_days, window_start=session_start, cutoff_at=probe_cutoff,
+        )
+        observed = [stamp for stamp in (latest, latest_observation)
+                    if stamp is not None and session_start <= stamp <= probe_cutoff]
+        cutoff_at = max(observed, default=probe_cutoff)
     if cutoff_at.utcoffset() is None or cutoff_at > now:
         raise ValueError("--cutoff-at 必须带时区且不得晚于当前时间。")
     if window_start is None:

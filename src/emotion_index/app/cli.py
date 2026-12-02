@@ -39,12 +39,11 @@ def run_smoke(fixture_path: Path, output_dir: Path) -> Path:
     return atomic_publish_html(output_dir / filename, html_report)
 
 
-def _scoring_options(parser: argparse.ArgumentParser) -> None:
+def _scoring_options(parser: argparse.ArgumentParser, *, date_help: str) -> None:
     parser.add_argument("--allow-peak", action="store_true", help="Allow DeepSeek requests during peak hours")
     parser.add_argument("--daily-limit", type=int,
                         help=f"Maximum unique texts per day and market (EMOTION_INDEX_DAILY_LIMIT or {DEFAULT_DAILY_LIMIT})")
-    parser.add_argument("--capture-date", type=date.fromisoformat,
-                        help="UTC capture date (default: latest captured date for this market)")
+    parser.add_argument("--capture-date", type=date.fromisoformat, help=date_help)
     parser.add_argument("--cutoff-at", type=_timestamp,
                         help="Timezone-aware decision cutoff (default: latest frozen observation)")
     parser.add_argument("--window-start", type=_timestamp,
@@ -70,21 +69,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     capture_parser = subparsers.add_parser("capture", help="Freeze public source responses for one market")
     capture_parser.add_argument("--market", choices=[market.value for market in Market], required=True)
-    capture_parser.add_argument("--current-session", action="store_true", help="Skip weekends and configured holidays")
+    capture_parser.add_argument("--session", choices=("close", "weekend"), default="close")
+    capture_parser.add_argument("--current-session", action="store_true", help="Run only on the selected exchange session")
     capture_parser.add_argument("--append", action="store_true", help="Freeze a new immutable batch for each platform")
-    capture_parser.add_argument("--scope", choices=("all", "social", "anchors"), default="all",
-                                help="Capture social feeds, market anchors, or both (default)")
+    capture_parser.add_argument("--scope", choices=("all", "social", "anchors"),
+                                help="Capture scope (default: all for close, social for weekend)")
     score_parser = subparsers.add_parser(
         "score", help="Score one market's frozen social posts as JSON",
         epilog="Reads DEEPSEEK_API_KEY and optional EMOTION_INDEX_DEEPSEEK_HOLIDAYS (comma-separated ISO dates).",
     )
     score_parser.add_argument("--market", choices=[market.value for market in Market], required=True)
-    _scoring_options(score_parser)
+    _scoring_options(score_parser, date_help="Capture date (default: latest UTC capture date for this market)")
     report_parser = subparsers.add_parser("report", help="Freeze the HTML daily report and read-only JSON summary")
     report_parser.add_argument("--market", choices=[market.value for market in Market], required=True)
-    _scoring_options(report_parser)
+    report_parser.add_argument("--session", choices=("close", "weekend"), default="close")
+    _scoring_options(report_parser, date_help="Exchange-local report date (default: latest captured session)")
     report_parser.add_argument("--current-session", action="store_true",
-                               help="Report today's capture only and skip configured market holidays")
+                               help="Report only the current exchange date for the selected session")
     report_parser.add_argument("--notify", action="store_true", help="Use the configured SMTP and Bark channels")
     report_parser.add_argument("--sync", action="store_true", help="Archive runtime data with rclone copy")
     report_parser.add_argument("--dry-run", action="store_true", help="Preview rclone transfers and skip notifications")
@@ -112,10 +113,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "capture":
         market = Market(args.market)
+        scope = args.scope or ("social" if args.session == "weekend" else "all")
+        if args.session == "weekend" and scope != "social":
+            capture_parser.error("weekend capture requires --scope social")
         try:
-            if args.current_session and scheduled_session_date(market) is None:
+            if args.current_session and scheduled_session_date(market, session=args.session) is None:
                 return 0
-            receipt = capture_market(market, append=args.append, scope=args.scope)
+            receipt = capture_market(market, append=args.append, scope=scope)
         except (OSError, ValueError) as error:
             capture_parser.exit(2, f"{capture_parser.prog}: {error}\n")
         print(receipt)
@@ -136,12 +140,12 @@ def main(argv: list[str] | None = None) -> int:
             report_parser.error("--current-session and --capture-date are mutually exclusive")
         market = Market(args.market)
         try:
-            day = scheduled_session_date(market) if args.current_session else args.capture_date
+            day = scheduled_session_date(market, session=args.session) if args.current_session else args.capture_date
             if args.current_session and day is None:
                 return 0
             report = report_market(
                 market, capture_date=day, cutoff_at=args.cutoff_at, window_start=args.window_start,
-                daily_limit=args.daily_limit, allow_peak=args.allow_peak,
+                daily_limit=args.daily_limit, allow_peak=args.allow_peak, session=args.session,
             )
             print(report.html_path)
             print(report.summary_path)

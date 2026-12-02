@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import parse_qs, unquote, urlsplit
+from zoneinfo import ZoneInfoNotFoundError
 
 from emotion_index.app.cli import main
 from emotion_index.app.daily_report import deliver_report, report_market
@@ -21,9 +22,13 @@ from emotion_index.domain.anchor import DailyBar, MarketSeries
 from emotion_index.domain.ledger import LedgerEntry
 from emotion_index.domain.market import Market, MarketAnchor, Sector
 from emotion_index.domain.models import parse_utc_timestamp
-from emotion_index.integrations.capture import capture_market
+from emotion_index.integrations.capture import (
+    _UsEasternFallback, capture_market, exchange_utc_dates, load_capture_receipts,
+    market_session_utc_bounds, market_timezone, scheduled_session_date,
+)
 from emotion_index.integrations.deepseek_client import DeepSeekClient
 from emotion_index.integrations.frozen_anchors import load_market_anchors
+from emotion_index.integrations.frozen_posts import capture_dates, has_session_capture, latest_report_date
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import BARK_FLAGS, notify_report
 from emotion_index.integrations.providers.cn_flash import EASTMONEY_URL, SINA_URL, WSCN_URL
@@ -211,16 +216,18 @@ class DailyReportTests(unittest.TestCase):
         html_path, summary_path = map(Path, output.getvalue().splitlines())
         return html_path, summary_path
 
-    def verify_report(self, html_path, json_path, market):
-        self.assertEqual(html_path.name, f"EMOTION_{market.value}_{DAY}_close.html")
-        self.assertEqual(json_path.name, f"emotion_summary_{market.value}_{DAY}.json")
+    def verify_report(self, html_path, json_path, market, day=DAY, session="close"):
+        suffix = "_weekend" if session == "weekend" else ""
+        self.assertEqual(html_path.name, f"EMOTION_{market.value}_{day}_{session}.html")
+        self.assertEqual(json_path.name, f"emotion_summary_{market.value}_{day}{suffix}.json")
         html = html_path.read_text(encoding="utf-8")
         summary = json.loads(json_path.read_bytes())
         audit = re.search(r'<script id="emotion-index-audit" type="application/json">(.*?)</script>', html, flags=re.S)
         self.assertEqual(json.loads(audit[1]), summary)
         self.assertEqual(summary["schema_version"], 2)
         self.assertEqual(summary["market"], market.value)
-        self.assertEqual(summary["trading_date"], DAY.isoformat())
+        self.assertEqual(summary["trading_date"], day.isoformat())
+        self.assertEqual(summary["session"], session)
         self.assertEqual(set(summary["sectors"]), {sector.value for sector in Sector if sector is not Sector.BROAD_MARKET})
         self.assertEqual(html.count('<th scope="row">'), 4)
         self.assertEqual(html.count("<svg"), 2)
@@ -281,6 +288,51 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(report.summary["post_count"], 1)
         self.assertIn(XUEQIU_UNAUTHORIZED, report.summary["status_flags"])
         self.assertEqual(report.summary["audit"]["anchor"]["batches_late"], 1)
+
+    def test_cn_anchor_audit_only_counts_the_requested_exchange_day(self):
+        self.capture(Market.CN, CN_CAPTURE, append=True, scope="anchors")
+        raw = self.runtime / "data" / "raw" / "CN"
+        (raw / "cn_anchor" / f"{DAY}.json").write_text("{", encoding="utf-8")
+
+        next_capture = CN_CAPTURE + timedelta(days=1)
+        next_day = next_capture.date()
+        social = self.capture(Market.CN, next_capture, append=True, scope="social")
+        cutoff = parse_utc_timestamp(social["finished_at"], "finished_at")
+        with patch("emotion_index.app.daily_report.utc_now", return_value=cutoff), patch(
+            "emotion_index.app.scoring.utc_now", return_value=cutoff,
+        ):
+            report = report_market(Market.CN, self.runtime, capture_date=next_day)
+        missing = report.summary["audit"]["anchor"]
+        self.assertEqual(missing["status"], "SNAPSHOT_MISSING")
+        self.assertEqual((missing["batches_loaded"], missing["batches_invalid"], missing["invalid_responses"]),
+                         (0, 0, 0))
+
+        anchor = self.capture(Market.CN, next_capture + timedelta(minutes=5), append=True, scope="anchors")
+        _, _, _, late = load_market_anchors(raw, Market.CN, next_day, cutoff)
+        self.assertEqual((late["status"], late["batches_loaded"], late["batches_late"]),
+                         ("SNAPSHOT_AFTER_CUTOFF", 0, 1))
+        anchor_cutoff = parse_utc_timestamp(anchor["finished_at"], "finished_at")
+        _, _, _, loaded = load_market_anchors(raw, Market.CN, next_day, anchor_cutoff)
+        self.assertEqual((loaded["status"], loaded["batches_loaded"]), ("VERIFIED", 1))
+
+        (raw / "cn_anchor" / f"{next_day}.json").write_text("{", encoding="utf-8")
+        _, _, _, invalid = load_market_anchors(raw, Market.CN, next_day, cutoff)
+        self.assertEqual(invalid["status"], "SNAPSHOT_UNREADABLE_OR_INVALID")
+        self.assertEqual((invalid["batches_invalid"], invalid["invalid_responses"]), (1, 1))
+
+    def test_us_anchor_replay_does_not_count_next_exchange_day_as_late(self):
+        self.capture(Market.US, US_CAPTURE, append=True, scope="anchors")
+        next_capture = US_CAPTURE + timedelta(days=1)
+        next_session = self.capture(Market.US, next_capture, append=True, scope="anchors")
+        next_finish = parse_utc_timestamp(next_session["finished_at"], "finished_at")
+        raw = self.runtime / "data" / "raw" / "US"
+        for cutoff in (next_capture.replace(hour=0), next_finish):
+            with self.subTest(cutoff=cutoff):
+                _, _, latest, audit = load_market_anchors(raw, Market.US, DAY, cutoff)
+                self.assertEqual(audit["status"], "VERIFIED")
+                self.assertEqual((audit["batches_loaded"], audit["batches_late"], audit["late_responses"]),
+                                 (1, 0, 0))
+                self.assertLess(latest, next_capture)
 
     def test_us_and_cn_cli_reports_use_real_pipeline_with_mocked_external_services(self):
         us_receipt = self.capture(Market.US, US_CAPTURE, append=True, scope="all")
@@ -480,7 +532,10 @@ class DailyReportTests(unittest.TestCase):
         self.assertFalse((self.runtime / "tmp" / "daily" / json_path.name).exists())
 
     def test_scheduled_run_skips_configured_closures_and_never_reuses_yesterday(self):
-        with patch.dict("os.environ", {"EMOTION_INDEX_CN_MARKET_HOLIDAYS": DAY.isoformat()}):
+        self.enterContext(patch("emotion_index.integrations.capture.utc_now", return_value=CN_CAPTURE))
+        with patch.dict("os.environ", {"EMOTION_INDEX_CN_MARKET_HOLIDAYS": DAY.isoformat()}), patch(
+            "emotion_index.app.cli.capture_market", side_effect=AssertionError("Holiday capture"),
+        ), patch("emotion_index.app.cli.report_market", side_effect=AssertionError("Holiday report")):
             self.assertEqual(main(["capture", "--market", "CN", "--current-session"]), 0)
             self.assertEqual(main(["report", "--market", "CN", "--current-session"]), 0)
         self.provider.assert_not_called()
@@ -491,6 +546,205 @@ class DailyReportTests(unittest.TestCase):
             main(["report", "--market", "CN", "--current-session"])
         self.assertEqual(failed.exception.code, 2)
         self.assertIn(DAY.isoformat(), errors.getvalue())
+
+    def test_us_close_uses_exchange_day_for_winter_and_summer_cross_utc_batches(self):
+        for day, anchor_hour, report_hour in ((DAY, 22, 19), (date(2026, 6, 22), 21, 20)):
+            with self.subTest(day=day):
+                next_day = day + timedelta(days=1)
+                anchor_at = datetime.combine(day, time(anchor_hour, 30), timezone.utc)
+                report_at = datetime.combine(next_day, time(0, 30), timezone.utc)
+                next_session_at = report_at.replace(hour=14)
+                self.assertEqual(anchor_at.astimezone(market_timezone(Market.US)).strftime("%H:%M"), "17:30")
+                self.assertEqual(report_at.astimezone(market_timezone(Market.US)).hour, report_hour)
+                self.assertEqual(exchange_utc_dates(Market.US, day), (day, next_day))
+
+                def public_api(request, timeout):
+                    hostname = urlsplit(request.full_url).hostname
+                    if hostname == "cnn-fixture.invalid":
+                        return json_response({"fear_and_greed": {"score": 30, "timestamp": anchor_at.isoformat()}})
+                    if hostname == "public.api.bsky.app":
+                        return json_response({"feed": [{"post": {
+                            "uri": f"at://did:cross-utc/post/{social_at.isoformat()}",
+                            "author": {"did": "did:cross-utc"},
+                            "record": {"createdAt": (social_at - timedelta(minutes=10)).isoformat(),
+                                       "text": f"Bullish on $QQQ at {social_at.isoformat()}"},
+                        }}]})
+                    return self.public_api(request, timeout)
+
+                self.provider.side_effect = public_api
+                self.capture(Market.US, anchor_at, append=True, scope="anchors")
+                social_at = report_at
+                final_receipt = self.capture(Market.US, social_at, append=True, scope="social")
+                social_at = next_session_at
+                self.capture(Market.US, social_at, append=True, scope="social")
+                raw = self.runtime / "data" / "raw" / "US"
+                receipts = load_capture_receipts(raw, Market.US, day)
+                self.assertEqual(len(receipts), 2)
+                self.assertEqual(receipts[-1].finished_at.isoformat(), final_receipt["finished_at"])
+
+                with patch("emotion_index.integrations.capture.utc_now", return_value=report_at):
+                    self.assertEqual(scheduled_session_date(Market.US), day)
+                    with patch.dict("os.environ", {"EMOTION_INDEX_US_MARKET_HOLIDAYS": day.isoformat()}):
+                        self.assertIsNone(scheduled_session_date(Market.US))
+                    now = next_session_at + timedelta(minutes=5)
+                    with patch("emotion_index.app.scoring.utc_now", return_value=now), patch(
+                        "emotion_index.app.daily_report.utc_now", return_value=now,
+                    ):
+                        scored = score_market(Market.US, self.runtime, capture_date=day)
+                        self.assertEqual(scored["audit"]["eligible_posts"], 1)
+                        self.assertLess(parse_utc_timestamp(scored["cutoff_at"], "cutoff"), next_session_at)
+                        html_path, summary_path = self.cli_report(Market.US, "--current-session")
+                _, summary = self.verify_report(html_path, summary_path, Market.US, day)
+                self.assertEqual(summary["cutoff_at"], final_receipt["finished_at"])
+                self.assertEqual(summary["post_count"], 1)
+                self.assertIn("cnn_fear_and_greed", summary["audit"]["anchor"]["eligible_observations"])
+                self.assertIsNotNone(summary["market_anchor"])
+
+    def test_us_cross_utc_capture_without_receipt_and_cnn_local_timestamp(self):
+        late = datetime.combine(DAY + timedelta(days=1), time(0, 30), timezone.utc)
+        self.provider.side_effect = lambda request, timeout: (
+            json_response({"fear_and_greed": {"score": 30, "timestamp": late.isoformat()}})
+            if urlsplit(request.full_url).hostname == "cnn-fixture.invalid" else self.public_api(request, timeout)
+        )
+        self.capture(Market.US, late, append=True, scope="anchors")
+        raw = self.runtime / "data" / "raw" / "US"
+        receipt, = (raw / "_receipts" / late.date().isoformat()).glob("*.json")
+        receipt.unlink()
+        self.assertEqual(capture_dates(raw), {late.date()})
+        self.assertTrue(has_session_capture(raw, Market.US, DAY))
+        cutoff = late + timedelta(minutes=5)
+        _, cnn, _, _ = load_market_anchors(raw, Market.US, DAY, cutoff)
+        self.assertEqual(cnn.anchor_score, 30)
+        with patch("emotion_index.app.daily_report.utc_now", return_value=cutoff), patch(
+            "emotion_index.app.scoring.utc_now", return_value=cutoff,
+        ):
+            report = report_market(Market.US, self.runtime)
+        self.assertEqual(report.summary["trading_date"], DAY.isoformat())
+
+    def test_us_previous_evening_captures_cannot_publish_empty_next_day_report(self):
+        next_day = DAY + timedelta(days=1)
+        for hour in (0, 3):
+            at = datetime.combine(next_day, time(hour, 30), timezone.utc)
+            self.capture(Market.US, at, append=True, scope="social")
+
+        raw = self.runtime / "data" / "raw" / "US"
+        self.assertEqual(capture_dates(raw), {next_day})
+        self.assertTrue(has_session_capture(raw, Market.US, DAY))
+        self.assertFalse(has_session_capture(raw, Market.US, next_day))
+        self.assertEqual(latest_report_date(raw, Market.US, "close"), DAY)
+
+        now = datetime.combine(next_day, time(17), timezone.utc)
+        with patch("emotion_index.integrations.capture.utc_now", return_value=now), patch(
+            "emotion_index.app.daily_report.utc_now", return_value=now,
+        ), patch("emotion_index.app.scoring.utc_now", return_value=now):
+            with self.assertRaisesRegex(ValueError, f"{next_day} 暂无冻结采集记录"):
+                report_market(Market.US, self.runtime, capture_date=next_day)
+            with (
+                patch("emotion_index.app.cli.report_market", partial(report_market, runtime=self.runtime)),
+                redirect_stderr(io.StringIO()) as errors,
+                self.assertRaises(SystemExit) as failed,
+            ):
+                main(["report", "--market", "US", "--current-session"])
+            self.assertEqual(failed.exception.code, 2)
+            self.assertIn(f"{next_day} 暂无冻结采集记录", errors.getvalue())
+        self.assertFalse((self.runtime / "artifacts" / "daily").exists())
+        self.assertFalse(EmotionLedger(Market.US, self.runtime).path.exists())
+
+        adjacent_utc_day = next_day + timedelta(days=1)
+        (raw / "bluesky" / f"{adjacent_utc_day}.json").write_text("{", encoding="utf-8")
+        self.assertFalse(has_session_capture(raw, Market.US, next_day))
+        self.assertEqual(latest_report_date(raw, Market.US, "close"), DAY)
+
+    def test_latest_close_requires_evidence_beyond_a_previous_sunday_capture(self):
+        sunday_capture = datetime.combine(DAY, time(0, 30), timezone.utc)
+        self.capture(Market.US, sunday_capture, append=True, scope="social")
+        raw = self.runtime / "data" / "raw" / "US"
+        with self.assertRaisesRegex(ValueError, "暂无此会话的冻结快照"):
+            latest_report_date(raw, Market.US, "close")
+        self.assertEqual(latest_report_date(raw, Market.US, "weekend"), DAY - timedelta(days=1))
+
+        (raw / "bluesky" / f"{DAY}.json").write_text("{", encoding="utf-8")
+        self.assertTrue(has_session_capture(raw, Market.US, DAY))
+        self.assertEqual(latest_report_date(raw, Market.US, "close"), DAY)
+
+    def test_sunday_reports_use_independent_artifacts_and_read_only_ledger(self):
+        day = DAY - timedelta(days=1)
+        for market, at in ((Market.CN, datetime.combine(day, time(14, 30), timezone.utc)),
+                           (Market.US, datetime.combine(DAY, time(0, 30), timezone.utc))):
+            with self.subTest(market=market):
+                published = at - timedelta(minutes=10)
+
+                def social_api(request, timeout):
+                    url = urlsplit(request.full_url)
+                    if url.hostname == "public.api.bsky.app":
+                        return json_response({"feed": [{"post": {
+                            "uri": f"at://did:weekend/post/{index}", "author": {"did": "did:weekend"},
+                            "record": {"createdAt": published.isoformat(), "text": text},
+                        }} for index, text in enumerate(("Bullish surge on $SMH", "Panic selloff in $XLF"))]})
+                    if url.path == "/cls":
+                        return cls_response(published)
+                    return self.public_api(request, timeout)
+
+                self.provider.side_effect = social_api
+                ledger = EmotionLedger(market, self.runtime)
+                for index, prior in enumerate(prior_sessions(5)):
+                    ledger.upsert(ledger_row(market, prior, index + 1))
+                before = ledger.path.read_bytes()
+                receipt = self.capture(market, at, append=True, scope="social")
+                self.assertFalse(any(source["platform"].endswith("_anchor") for source in receipt["platforms"]))
+                now = at + timedelta(minutes=5)
+                with patch("emotion_index.integrations.capture.utc_now", return_value=now), patch(
+                    "emotion_index.app.daily_report.utc_now", return_value=now,
+                ), patch("emotion_index.app.scoring.utc_now", return_value=now), patch.dict(
+                    "os.environ", {f"EMOTION_INDEX_{market.value}_MARKET_HOLIDAYS": day.isoformat(),
+                                   "DEEPSEEK_API_KEY": ""},
+                ), patch.object(EmotionLedger, "upsert", side_effect=AssertionError("Weekend ledger write")), patch(
+                    "emotion_index.app.daily_report.load_market_anchors", side_effect=AssertionError("Weekend anchors"),
+                ):
+                    self.assertIsNone(scheduled_session_date(market))
+                    self.assertEqual(scheduled_session_date(market, session="weekend"), day)
+                    html_path, summary_path = self.cli_report(market, "--current-session", "--session", "weekend",
+                                                              "--notify")
+                    self.assertEqual(report_market(market, self.runtime, session="weekend").summary_path, summary_path)
+                self.assertEqual(ledger.path.read_bytes(), before)
+                self.assertFalse(summary_path.with_name(f"emotion_summary_{market.value}_{day}.json").exists())
+                html, summary = self.verify_report(html_path, summary_path, market, day, "weekend")
+                self.assertEqual(summary["cutoff_at"], receipt["finished_at"])
+                self.assertEqual(summary["provenance"], "POINT_IN_TIME_VERIFIED")
+                self.assertEqual(summary["audit"]["anchor"]["status"], "WEEKEND_MARKET_CLOSED")
+                self.assertEqual(summary["audit"]["anchor"]["eligible_observations"], [])
+                self.assertIsNone(summary["market_anchor"])
+                self.assertIsNone(summary["composite_score"])
+                self.assertEqual(summary["volume_baseline_days"], 5)
+                self.assertEqual(len(summary["history"]), 5)
+                self.assertIn("周日晚间情绪报告（开盘前瞻）", html)
+                self.assertIn("周末休市 · 不计入 20 日交易日声量基线", html)
+                self.assertIn("客观盘面锚：周末休市不采集", html)
+                self.assertIn(f'{summary["text_emotion_index"]:.2f}<small>/ 100</small>', html.split("</header>")[0])
+                if market is Market.US:
+                    self.assertRegex(html, r"风格温度：.*最热.*文本极性.*最冷.*文本极性")
+                message = self.smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+                subject = f"{market.value} 股市周日晚间情绪报告 · {day}"
+                self.assertEqual(message["Subject"], subject)
+                body = message.get_body(preferencelist=("plain",)).get_content()
+                self.assertEqual(body.splitlines()[:2], [
+                    subject, f'大盘社交文本极性 {summary["text_emotion_index"]:.2f} / 100（周末休市，无盘面锚）',
+                ])
+
+    def test_weekend_cli_skips_weekdays_and_uses_social_scope(self):
+        with patch("emotion_index.app.cli.capture_market") as capture, patch(
+            "emotion_index.app.cli.report_market",
+        ) as report:
+            for command in ("capture", "report"):
+                self.assertEqual(main([command, "--market", "US", "--current-session", "--session", "weekend"]), 0)
+            capture.assert_not_called()
+            report.assert_not_called()
+            sunday_et = datetime.combine(DAY, time(0, 30), timezone.utc)
+            with patch("emotion_index.integrations.capture.utc_now", return_value=sunday_et), redirect_stdout(
+                io.StringIO(),
+            ):
+                self.assertEqual(main(["capture", "--market", "US", "--current-session", "--session", "weekend"]), 0)
+            capture.assert_called_once_with(Market.US, append=False, scope="social")
 
     def assert_rclone_commands(self, *, dry_run):
         directories = [("data/raw", "raw"), ("data/ledger", "ledger"),
@@ -677,33 +931,76 @@ class LedgerAndAnchorTests(unittest.TestCase):
         self.assertAlmostEqual(busy_anchor.anchor_score, 80)
 
 
+class ExchangeTimeTests(unittest.TestCase):
+    def test_fallback_handles_spring_gap_autumn_fold_and_utc_bounds(self):
+        eastern = _UsEasternFallback()
+        for utc, hhmm, name, fold in (
+            ("2026-03-08T06:59:59+00:00", "01:59:59", "EST", 0),
+            ("2026-03-08T07:00:00+00:00", "03:00:00", "EDT", 0),
+            ("2026-11-01T05:59:59+00:00", "01:59:59", "EDT", 0),
+            ("2026-11-01T06:00:00+00:00", "01:00:00", "EST", 1),
+            ("2026-11-01T07:00:00+00:00", "02:00:00", "EST", 0),
+        ):
+            with self.subTest(utc=utc):
+                stamp = datetime.fromisoformat(utc)
+                local = stamp.astimezone(eastern)
+                self.assertEqual((local.strftime("%H:%M:%S"), local.tzname(), local.fold), (hhmm, name, fold))
+                self.assertEqual(local.astimezone(timezone.utc), stamp)
+        gap = datetime(2026, 3, 8, 2, 30, tzinfo=eastern)
+        self.assertEqual(gap.utcoffset(), timedelta(hours=-5))
+        self.assertEqual(gap.replace(fold=1).utcoffset(), timedelta(hours=-4))
+        with patch("emotion_index.integrations.capture.ZoneInfo", side_effect=ZoneInfoNotFoundError):
+            self.assertIsInstance(market_timezone(Market.US), _UsEasternFallback)
+            for day, hours in ((date(2026, 3, 8), 23), (date(2026, 11, 1), 25)):
+                start, end = market_session_utc_bounds(Market.US, day)
+                self.assertEqual(end - start + timedelta(microseconds=1), timedelta(hours=hours))
+        self.assertEqual(exchange_utc_dates(Market.CN, DAY), (DAY - timedelta(days=1), DAY))
+        with self.assertRaisesRegex(ValueError, "session"):
+            scheduled_session_date(Market.CN, session="invalid")
+
+
 class SystemdTemplateTests(unittest.TestCase):
     def test_calendar_and_service_commands_match_market_sessions(self):
         directory = Path(__file__).resolve().parents[1] / "deploy" / "systemd"
-        for service, zone, times, commands in (
-            ("cn-intraday", "Asia/Shanghai", ("09:30", "11:35", "13:30", "15:05"),
-             ("capture --market CN --current-session --append --scope social",)),
-            ("cn-capture", "Asia/Shanghai", ("16:00",),
-             ("capture --market CN --current-session --append --scope all",)),
-            ("cn-report", "Asia/Shanghai", ("18:05",),
-             ("report --market CN --current-session --notify --sync --prune-raw",)),
-            ("us-intraday", "America/New_York", ("09:30", "12:30", "15:30"),
-             ("capture --market US --current-session --append --scope social",)),
-            ("us-daily", "America/New_York", ("17:30",),
-             ("capture --market US --current-session --append --scope all",
-              "report --market US --current-session --notify --sync --prune-raw")),
-        ):
+        shanghai, new_york, weekdays = "Asia/Shanghai", "America/New_York", "Mon..Fri"
+        schedule = (
+            ("cn-intraday", weekdays, shanghai, "08:15 09:30 11:35 13:30 15:05 18:30 20:30", "social"),
+            ("cn-capture", weekdays, shanghai, "16:00", "all"),
+            ("cn-report", weekdays, shanghai, "22:30", "social report"),
+            ("cn-weekend-capture", "Sun", shanghai, "12:00 16:00 19:30", "social"),
+            ("cn-weekend-report", "Sun", shanghai, "22:30", "social report"),
+            ("us-intraday", weekdays, new_york, "07:00 09:30 12:30 15:30 18:45 22:30", "social"),
+            ("us-capture", weekdays, new_york, "17:30", "all"),
+            ("us-daily", "Tue..Sat", shanghai, "08:30", "social report"),
+            ("us-weekend-capture", "Sun", new_york, "12:00 16:00 18:45", "social"),
+            ("us-weekend-report", "Mon", shanghai, "08:30", "social report"),
+        )
+        names = {f"emotion-index-{name}" for name, *_ in schedule}
+        for extension in ("timer", "service"):
+            self.assertEqual({path.stem for path in directory.glob(f"*.{extension}")}, names)
+        for service, days, zone, times, actions in schedule:
             with self.subTest(service=service):
                 timer = (directory / f"emotion-index-{service}.timer").read_text()
                 calendars = [line for line in timer.splitlines() if line.startswith("OnCalendar=")]
-                self.assertEqual(calendars, [f"OnCalendar=Mon..Fri *-*-* {time_}:00 {zone}" for time_ in times])
+                self.assertEqual(calendars, [f"OnCalendar={days} *-*-* {time_}:00 {zone}" for time_ in times.split()])
                 self.assertIn("Persistent=false", timer)
+                self.assertIn("AccuracySec=1s", timer)
                 unit = (directory / f"emotion-index-{service}.service").read_text()
                 self.assertIn("EnvironmentFile=/etc/emotion-index/emotion-index.env", unit)
-                actual = [line.split("/.venv/bin/emotion-index ", 1)[1] for line in unit.splitlines()
-                          if line.startswith("ExecStart=")]
-                self.assertEqual(tuple(actual), commands)
-                self.assertEqual(unit.count("/.runtime/tmp/scheduled.lock "), len(commands))
+                self.assertIn("Type=oneshot", unit)
+                if service == "us-daily":
+                    self.assertIn("After=network-online.target emotion-index-us-capture.service", unit)
+                market = service[:2].upper()
+                session = " --session weekend" if "weekend" in service else ""
+                opts = f"--market {market} --current-session{session}"
+                prefix = ("ExecStart=/usr/bin/flock /opt/emotion-index/.runtime/tmp/scheduled.lock "
+                          "/opt/emotion-index/.venv/bin/emotion-index ")
+                expected = [
+                    f"{prefix}report {opts} --notify --sync --prune-raw" if action == "report"
+                    else f"{prefix}capture {opts} --append --scope {action}"
+                    for action in actions.split()
+                ]
+                self.assertEqual([line for line in unit.splitlines() if line.startswith("ExecStart=")], expected)
                 self.assertNotIn("--allow-peak", unit)
 
 
