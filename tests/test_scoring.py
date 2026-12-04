@@ -421,6 +421,79 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(result["audit"]["submitted_texts"], 1)
         self.assertEqual(result["audit"]["native_sentiment_counts"], {"BULLISH": 1, "BEARISH": 1})
 
+    def test_douyin_rows_require_publication_time_and_preserve_text_and_engagement(self):
+        stamp = int((CAPTURED - timedelta(minutes=30)).timestamp())
+        item_id = "7715348833504382217"
+        title = "中际旭创 看多光模块"
+        transcript = "补充信息" * 130
+        video = {"item_id": item_id, "create_time": stamp, "title": title, "high_quality_text": transcript,
+                 "nickname": "视频作者", "statistics": {"digg_count": 7, "comment_count": 3, "share_count": 2}}
+        same_title = {**video, "item_id": "20", "high_quality_text": "光模块", "statistics": {}}
+        no_stamp = {key: value for key, value in video.items() if key != "create_time"}
+        video_rows = [video, same_title, no_stamp, {**video, "create_time": stamp * 1000},
+                      {**video, "create_time": int(CAPTURED.timestamp()) + 1},
+                      {**video, "statistics": []}, {**video, "statistics": {"digg_count": True}}]
+        raw_video = {"ok": True, "data": {"err_no": 0, "data": {"video_list": video_rows}}}
+        comments = [
+            {"cid": item_id, "create_time": stamp, "text": "继续关注光模块", "digg_count": 2,
+             "user": {"open_uid": "fixture-user", "nickname": "备用"}},
+            {"cid": "2", "create_time": stamp, "text": "看盘", "user": {"nickname": "备用"}},
+            {"cid": "3", "text": "缺发布时间"},
+            {"cid": "4", "create_time": int(CAPTURED.timestamp()) + 1, "text": "未来评论"},
+            {"cid": "5", "create_time": stamp, "text": "错误点赞数", "digg_count": -1},
+        ]
+        result = {"err_no": 0, "data": {"comments": comments}}
+        raw_comment = {"ok": True, "data": result}
+        uncooked = {"ok": True, "data": {"result": result}}
+
+        def parse(source, payload):
+            response = Response(source, body=json.dumps(payload).encode(), fetched_at=CAPTURED)
+            return parse_response_posts("douyin", Market.CN, response, frozenset())
+
+        videos, invalid = parse("video:optical", raw_video)
+        self.assertEqual(invalid, 5)
+        self.assertEqual([(row.post_id, row.author_id, row.text, row.likes, row.replies, row.reposts) for row in videos], [
+            (f"video:{item_id}", "视频作者", (title + " " + transcript)[:500], 7, 3, 2),
+            ("video:20", "视频作者", title, 0, 0, 0),
+        ])
+        parsed_comments, invalid = parse("comment:optical:123", raw_comment)
+        self.assertEqual(invalid, 3)
+        self.assertEqual((parsed_comments, invalid), parse("comment:optical:123", uncooked))
+        self.assertEqual([(row.post_id, row.author_id, row.likes) for row in parsed_comments], [
+            (f"comment:{item_id}", "fixture-user", 2), ("comment:2", "备用", 0),
+        ])
+        for row in (*videos, *parsed_comments):
+            self.assertEqual(row.published_at, datetime.fromtimestamp(stamp, timezone.utc))
+            self.assertEqual(row.available_at, CAPTURED)
+
+        self.freeze("douyin", ("video:optical", CAPTURED, raw_video),
+                    ("comment:optical:123", CAPTURED, raw_comment), market=Market.CN)
+        scored = self.score(Market.CN, capture_date=DAY, cutoff_at=CAPTURED)
+        self.assertEqual(scored["audit"]["sources"]["douyin"]["invalid_rows"], 8)
+        self.assertEqual(scored["audit"]["eligible_posts"], 4)
+
+    def test_douyin_replay_keeps_first_capture_and_excludes_later_batches_by_cutoff(self):
+        early = CAPTURED - timedelta(minutes=15)
+        stamp = int((early - timedelta(minutes=15)).timestamp())
+        video = {"item_id": "7715348833504382217", "title": "美光存储芯片看涨", "create_time": stamp}
+        new_video = {**video, "item_id": "7715348833504382218", "title": "英伟达放量"}
+
+        def page(*rows):
+            return {"ok": True, "data": {"err_no": 0, "data": {"video_list": list(rows)}}}
+
+        self.freeze("douyin", ("video:memory", early, page(video)), append=True)
+        self.freeze("douyin", ("video:memory", CAPTURED, page({**video, "title": "后续编辑"}, new_video)), append=True)
+        before = self.score(capture_date=DAY, cutoff_at=early)
+        self.assertEqual([row["post_id"] for row in before["scores"]], [f'video:{video["item_id"]}'])
+        self.assertEqual(before["audit"]["sources"]["douyin"]["batches_late"], 1)
+        merged = self.score(capture_date=DAY, cutoff_at=CAPTURED)
+        self.assertEqual(merged["audit"]["duplicate_posts"], 1)
+        self.assertEqual({row["post_id"]: row["available_at"] for row in merged["scores"]}, {
+            f'video:{video["item_id"]}': early.isoformat(), f'video:{new_video["item_id"]}': CAPTURED.isoformat(),
+        })
+        submitted = {post["text"] for call in self.network.call_args_list for post in input_posts(call.args[0])}
+        self.assertEqual(submitted, {video["title"], new_video["title"]})
+
     def test_bluesky_market_terms_and_large_caps_are_retained(self):
         self.freeze("bluesky", ("feed:stock_market", CAPTURED, {"feed": [
             {"post": self.bluesky(1, "AMZN reported quarterly results")},

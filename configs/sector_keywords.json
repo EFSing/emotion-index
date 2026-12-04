@@ -2,40 +2,53 @@
   "US": {
     "TECH_GROWTH": [
       "artificial intelligence", "AI", "semiconductor", "semiconductors", "chip stocks", "cloud computing",
-      "人工智能", "半导体", "芯片", "云计算", "科技股", "科技板块"
+      "人工智能", "半导体", "芯片", "云计算", "科技股", "科技板块",
+      "optical transceivers", "photonics", "co-packaged optics", "CPO", "HBM", "memory chips", "DRAM", "NAND",
+      "光模块", "存储芯片", "美光", "英伟达", "博通"
     ],
     "CYCLICAL_FINANCE": [
       "bank stocks", "banking sector", "investment banks", "financial sector", "cyclical stocks",
       "industrials", "oil stocks", "energy sector",
-      "银行股", "银行板块", "金融股", "金融板块", "顺周期", "工业股", "能源股"
+      "银行股", "银行板块", "金融股", "金融板块", "顺周期", "工业股", "能源股",
+      "gold miners", "copper", "energy stocks", "brokerages"
     ],
     "DEFENSIVE_DIVIDEND": [
       "dividend", "dividends", "utilities", "consumer staples", "defensive stocks", "treasury bonds",
-      "红利", "股息", "高分红", "公用事业", "必需消费", "防御股", "美国国债"
+      "红利", "股息", "高分红", "公用事业", "必需消费", "防御股", "美国国债",
+      "high dividend", "bond yields", "healthcare defensive"
     ],
     "HIGH_BETA_THEME": [
       "small cap", "small caps", "small-cap", "small-caps", "russell 2000",
       "meme stock", "meme stocks", "high beta", "speculative stocks",
-      "小盘股", "罗素2000", "散户抱团股", "高贝塔", "题材股"
+      "小盘股", "罗素2000", "散户抱团股", "高贝塔", "题材股",
+      "leveraged etf", "crypto stocks", "bitcoin proxy", "ai agents", "特斯拉", "高弹性"
     ]
   },
   "CN": {
     "TECH_GROWTH": [
       "artificial intelligence", "AI", "semiconductor", "semiconductors", "cloud computing", "STAR market",
-      "人工智能", "半导体", "芯片", "云计算", "科技股", "科技板块", "算力", "科创板", "科创50"
+      "人工智能", "半导体", "芯片", "云计算", "科技股", "科技板块", "算力", "科创板", "科创50",
+      "光模块", "CPO", "易中天", "800G", "1.6T", "中际旭创", "新易盛", "天孚通信", "剑桥科技",
+      "存储芯片", "存储板块", "HBM", "DRAM", "NAND", "兆易创新", "江波龙", "佰维存储", "澜起科技",
+      "德明利", "香农芯创", "寒武纪", "中芯国际", "海光信息", "工业富联", "北方华创", "中科曙光",
+      "国产算力", "AI算力", "液冷", "PCB"
     ],
     "CYCLICAL_FINANCE": [
       "bank stocks", "banking sector", "brokerages", "financial sector", "cyclical stocks", "industrials",
       "commodity stocks", "银行股", "银行板块", "券商", "金融股", "金融板块", "顺周期",
-      "有色金属", "煤炭板块", "钢铁板块", "工业股"
+      "有色金属", "煤炭板块", "钢铁板块", "工业股",
+      "东方财富", "中信证券", "紫金矿业", "中国平安", "招商银行", "保险股", "黄金股", "铜矿", "稀土", "化工板块"
     ],
     "DEFENSIVE_DIVIDEND": [
       "dividend", "dividends", "utilities", "consumer staples", "defensive stocks",
-      "红利", "股息", "高分红", "公用事业", "必需消费", "防御股", "电力板块"
+      "红利", "股息", "高分红", "公用事业", "必需消费", "防御股", "电力板块",
+      "长江电力", "中国神华", "中国海油", "中国移动", "高股息", "水电", "核电", "四大行", "三大运营商"
     ],
     "HIGH_BETA_THEME": [
       "small cap", "small caps", "small-cap", "small-caps", "micro cap", "micro-cap", "meme stock", "high beta",
-      "小盘股", "微盘股", "中证2000", "高贝塔", "高弹性", "题材股", "概念炒作"
+      "小盘股", "微盘股", "中证2000", "高贝塔", "高弹性", "题材股", "概念炒作",
+      "同花顺", "连板", "打板", "妖股", "游资", "北交所", "北证50", "人形机器人", "低空经济", "商业航天",
+      "AI应用", "情绪龙头"
     ]
   }
 }

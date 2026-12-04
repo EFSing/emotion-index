@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import subprocess
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
@@ -23,8 +24,9 @@ from emotion_index.integrations.capture import (
 from emotion_index.integrations.frozen_posts import load_apewisdom_heat, load_market_config
 from emotion_index.integrations.providers.bluesky import feeds as bluesky_feeds
 from emotion_index.integrations.providers.cn_flash import EASTMONEY_URL, SINA_URL, WSCN_URL
+from emotion_index.integrations.providers.douyin import DOUYIN_AUTH_REQUIRED, feeds as douyin_feeds
 from emotion_index.integrations.providers.feed_registry import load_feed_registry
-from emotion_index.integrations.providers.http import HTTP_TIMEOUT, Feed, PaginatedFeed
+from emotion_index.integrations.providers.http import HTTP_TIMEOUT, MAX_BODY_BYTES, Feed, PaginatedFeed
 from emotion_index.integrations.providers.rss_feeds import feeds as rss_feeds
 from emotion_index.integrations.providers.stocktwits import feeds as stocktwits_feeds
 from emotion_index.integrations.providers.us_anchor import CBOE_VIX_URL
@@ -39,6 +41,11 @@ ATOM = b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Markets</title></feed>
 APES = b'{  "pages": 1, "results": [{"rank":1,"ticker":"SPY","mentions":9,"upvotes":2}] }\r\n'
 STOCKTWITS = b'{"messages":[{"id":1,"entities":{"sentiment":{"basic":"Bullish"}}}]}'
 US_FEEDS = load_feed_registry()["US"]
+DOUYIN_ENV = {"EMOTION_INDEX_DOUYIN_ENABLED": " 1 ", "EMOTION_INDEX_DOUYIN_BIN": "fixture-douyin"}
+
+
+def douyin_process(payload, stderr=b"", *, returncode=0):
+    return subprocess.CompletedProcess([], returncode, json.dumps(payload, ensure_ascii=False).encode("utf-8"), stderr)
 
 
 def response(body, status=200):
@@ -135,14 +142,14 @@ class CaptureTests(unittest.TestCase):
         receipt = self.capture(env=env, clock=clock)
         platforms = self.platforms(receipt)
         self.assertEqual(set(platforms), {
-            "apewisdom", "bluesky", "stocktwits", "xueqiu", "chinese_news", "us_news", "us_anchor", "xhs",
+            "apewisdom", "bluesky", "stocktwits", "xueqiu", "chinese_news", "us_news", "us_anchor", "xhs", "douyin",
         })
         self.assertTrue(all(item["status"] == "CAPTURED" for name, item in platforms.items()
-                            if name not in {"xhs", "us_anchor"}))
+                            if name not in {"xhs", "us_anchor", "douyin"}))
         self.assertEqual([item["source"] for item in platforms["bluesky"]["responses"]],
                          [f"feed:{name}" for name in US_FEEDS["bluesky"]["feeds"]])
-        self.assertEqual(len(platforms["stocktwits"]["responses"]), 20)
-        self.assertEqual(len(platforms["us_news"]["responses"]), 16)
+        self.assertEqual(len(platforms["stocktwits"]["responses"]), 30)
+        self.assertEqual(len(platforms["us_news"]["responses"]), 19)
         self.assertEqual(len(platforms["us_anchor"]["responses"]), 9)
         self.assertEqual(platforms["us_anchor"]["responses"][-1]["reason"], "SOURCE_NOT_CONFIGURED")
         finnhub = [urlsplit(call.args[0].full_url) for call in self.network.call_args_list
@@ -151,9 +158,9 @@ class CaptureTests(unittest.TestCase):
                          [{"category": ["general"]}])
         self.assertCountEqual([parse_qs(url.query) for url in finnhub if url.path == "/api/v1/company-news"], [
             {"symbol": [symbol], "from": ["2026-11-25"], "to": [DAY]}
-            for symbol in ("NVDA", "MSFT", "JPM", "XOM", "PG", "NEE", "TSLA")
+            for symbol in ("NVDA", "MSFT", "JPM", "XOM", "PG", "NEE", "TSLA", "MU", "AVGO", "AMD")
         ])
-        self.assertEqual(len(finnhub), 8)
+        self.assertEqual(len(finnhub), 11)
         self.assertNotIn("synthetic-finnhub-token", str(self.snapshot(Market.US, "us_news")))
 
         snapshot = self.snapshot(Market.US, "apewisdom")
@@ -186,7 +193,9 @@ class CaptureTests(unittest.TestCase):
         env = {f"EMOTION_INDEX_RSS_CN_{name.upper()}_URL": f"https://feeds.invalid/cn/{name}" for name in names}
         env["EMOTION_INDEX_RSS_US_CLS_URL"] = "https://feeds.invalid/us/cls"
         platforms = self.platforms(self.capture(Market.CN, env=env))
-        self.assertEqual(set(platforms), {"xueqiu", "cls", "chinese_news", "jisilu", "taoguba", "cn_anchor", "xhs"})
+        self.assertEqual(set(platforms), {
+            "xueqiu", "cls", "chinese_news", "jisilu", "taoguba", "cn_anchor", "xhs", "douyin",
+        })
         self.assertEqual({row["source"] for row in platforms["cn_anchor"]["responses"]}, {
             "tencent:sh000001", "tencent:sh000300", "tencent:sz399006", "tencent:sh000688",
             "tencent:sh512800", "tencent:sh510880", "tencent:sh563300",
@@ -221,7 +230,7 @@ class CaptureTests(unittest.TestCase):
         target = self.runtime / "data" / "raw" / "US" / receipt["snapshot"]
         verified = load_available_responses(target, NOW)
         self.assertEqual([row.body for row in verified if row.source == "SPY"], [first_page])
-        self.assertEqual(len(verified), 20)
+        self.assertEqual(len(verified), 30)
 
     def test_bluesky_pages_are_throttled_bounded_and_stop_at_empty_page(self):
         feed = bluesky_feeds(US_FEEDS["bluesky"])[0]
@@ -297,9 +306,14 @@ class CaptureTests(unittest.TestCase):
         env = {"EMOTION_INDEX_RSSHUB_BASE_URL": base + "/"}
         cn_xueqiu = ["/xueqiu/hots", "/xueqiu/today?limit=20"] + [
             f"/xueqiu/stock_info/{code}/discuss" for code in
-            ("SH000001", "SZ399006", "SH588000", "SH512880", "SH510880", "SH563300")
+            ("SH000001", "SZ399006", "SH588000", "SH512880", "SH510880", "SH563300",
+             "SZ300308", "SZ300502", "SH603986", "SZ301308", "SH688256", "SH688981",
+             "SZ300059", "SH601899", "SH600900", "SH601088", "SZ300033")
         ]
-        us_xueqiu = [f"/xueqiu/stock_info/{code}/discuss" for code in ("SPY", "QQQ", "NVDA", "XLF", "XLU", "IWM")]
+        us_xueqiu = [
+            f"/xueqiu/stock_info/{code}/discuss"
+            for code in ("SPY", "QQQ", "NVDA", "XLF", "XLU", "IWM", "TSLA", "MU", "AMD", "AVGO", "PLTR", "MSTR")
+        ]
         for market, xueqiu, other in (
             (Market.US, us_xueqiu, {
                 "/wallstreetcn/live/global", "/wallstreetcn/live/us-stock", "/cls/telegraph", "/jin10",
@@ -359,7 +373,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual((failed["source"], failed["reason"]), ("xueqiu:5", "HTTP_503"))
         successful = load_available_responses(self.snapshot_path(Market.CN, "xueqiu"), NOW)
         self.assertEqual([row.source for row in successful], [
-            "xueqiu", "xueqiu:2", "xueqiu:3", "xueqiu:4", "xueqiu:6", "xueqiu:7", "xueqiu:8",
+            "xueqiu", *(f"xueqiu:{i}" for i in range(2, 20) if i != 5),
         ])
         raw = self.snapshot_path(Market.CN, "xueqiu").parent.parent
         receipt, = load_capture_receipts(raw, Market.CN, market_local_date(Market.CN, NOW))
@@ -380,6 +394,174 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(taoguba["status"], "UNAVAILABLE")
         row, = taoguba["responses"]
         self.assertEqual((row["source"], row["reason"]), ("taoguba", "SOURCE_NOT_CONFIGURED"))
+
+    def test_douyin_is_opt_in_and_uses_market_specific_queries(self):
+        empty = douyin_process({"ok": True, "data": {"err_no": 0, "data": {"video_list": None}}})
+        with patch("emotion_index.integrations.providers.douyin.subprocess.run", return_value=empty) as runner:
+            for market in Market:
+                with self.subTest(market=market):
+                    receipt = self.platforms(self.capture(market, scope="social"))["douyin"]
+                    self.assertEqual(receipt["status"], "UNAVAILABLE")
+                    row, = receipt["responses"]
+                    self.assertEqual((row["source"], row["reason"]), ("douyin", "SOURCE_NOT_CONFIGURED"))
+                    runner.assert_not_called()
+                    anchors = self.platforms(self.capture(market, scope="anchors"))
+                    self.assertNotIn("douyin", anchors)
+                    runner.assert_not_called()
+
+                    captured = self.platforms(self.capture(market, DOUYIN_ENV, scope="social"))["douyin"]
+                    queries = load_feed_registry()[market.value]["douyin"]["queries"]
+                    self.assertEqual(captured["status"], "CAPTURED")
+                    self.assertEqual([item["source"] for item in captured["responses"]],
+                                     [f"video:{name}" for name in queries])
+                    self.assertEqual([call.args[0][4] for call in runner.call_args_list], list(queries.values()))
+                    runner.reset_mock()
+                    path = self.snapshot_path(market, "douyin")
+                    before = path.read_bytes()
+                    disabled = self.platforms(self.capture(market, scope="social"))["douyin"]
+                    self.assertEqual(disabled["responses"][0]["reason"], "SOURCE_NOT_CONFIGURED")
+                    self.assertEqual(path.read_bytes(), before)
+                    runner.assert_not_called()
+
+    def test_douyin_search_freezes_stdout_paginates_and_sanitizes_top_comments(self):
+        registry = load_feed_registry()
+        registry["US"]["douyin"].update(queries={"growth": "美股 光模块"}, max_pages=4)
+        first_id, second_id, low_id = ("7715348833504382217", "7715348833504382218", "7715348833504382219")
+
+        def video(video_id, likes):
+            return {"item_id": video_id, "statistics": {"digg_count": likes}}
+
+        def page(cursor, search_id, videos):
+            return douyin_process({
+                "ok": True, "data": {"err_no": 0, "data": {
+                    "cursor": cursor, "has_more": True, "search_id": search_id, "video_list": videos,
+                }},
+            }, b"Upgrade available on stderr")
+
+        pages = (
+            page(3, "first-search-id", [video(low_id, 1), video(second_id, 12), video("0", 999)]),
+            page(6, "different-search-id", [video(first_id, 12), video(second_id, 9), video("1.0", 999)]),
+            page(9, "unused-search-id", []),
+        )
+        result = {"err_no": 0, "data": {"comments": [{"cid": "7715350241360724771", "text": "看多"}]}}
+        comments = douyin_process({
+            "ok": True, "data": {"http_responses": [{"X-Request-Ip": "192.0.2.10"}], "result": result},
+            "meta": {"schema_version": "1"},
+        })
+        failure = douyin_process({"ok": False, "data": {"err_no": 401, "err_msg": "fixture-secret"}})
+        with (
+            patch("emotion_index.integrations.capture.load_feed_registry", return_value=registry),
+            patch("emotion_index.integrations.providers.douyin.sleep") as sleeper,
+            patch("emotion_index.integrations.providers.douyin.subprocess.run",
+                  side_effect=[*pages, comments, failure]) as runner,
+        ):
+            captured = self.platforms(self.capture(env={**DOUYIN_ENV, "EMOTION_INDEX_DOUYIN_TIMEOUT": "2.5"},
+                                                   scope="social"))["douyin"]
+        self.assertEqual(captured["status"], "PARTIAL")
+        self.assertEqual([(row["source"], row["reason"]) for row in captured["responses"]], [
+            ("video:growth", None), ("video:growth", None), ("video:growth", None),
+            (f"comment:growth:{first_id}", None), (f"comment:growth:{second_id}", DOUYIN_AUTH_REQUIRED),
+        ])
+        search = ["fixture-douyin", "search", "video", "--keyword", "美股 光模块",
+                  "--count", "15", "--publish-time", "1", "--sort-type", "0"]
+        suffix = ["--output", "json"]
+        self.assertEqual([call.args[0] for call in runner.call_args_list], [
+            search + suffix,
+            search + ["--cursor", "3", "--search-id", "first-search-id", *suffix],
+            search + ["--cursor", "6", "--search-id", "first-search-id", *suffix],
+            *[["fixture-douyin", "comment", "list", "--video-id", video_id,
+               "--page-size", "10", "--page-token", "0", *suffix] for video_id in (first_id, second_id)],
+        ])
+        self.assertTrue(all(call.kwargs["timeout"] == 2.5 for call in runner.call_args_list))
+        self.assertEqual([call.args for call in sleeper.call_args_list], [(0.5,)] * 4)
+        path = self.snapshot_path(Market.US, "douyin")
+        frozen = load_available_responses(path, NOW)
+        self.assertEqual([row.body for row in frozen[:3]], [page.stdout for page in pages])
+        self.assertEqual(json.loads(frozen[3].body), {"ok": True, "data": result, "meta": {"schema_version": "1"}})
+        self.assertNotIn(b"fixture-secret", path.read_bytes())
+        receipt, = load_capture_receipts(path.parent.parent, Market.US, NOW.date())
+        self.assertTrue(receipt.checked_douyin)
+        self.assertEqual(receipt.douyin_flags, (DOUYIN_AUTH_REQUIRED,))
+
+    def test_douyin_failures_emit_only_safe_reasons(self):
+        config = US_FEEDS["douyin"]
+        for process, reason in (
+            (subprocess.TimeoutExpired("fixture", 30), "DOUYIN_TIMEOUT"),
+            (FileNotFoundError("fixture-secret"), "DOUYIN_CLI_NOT_FOUND"),
+            (subprocess.CompletedProcess([], 1, b"invalid", b"credentials_missing fixture-secret"), DOUYIN_AUTH_REQUIRED),
+            (douyin_process({"ok": False, "error": {"code": "AUTH_DEVICE_UNAVAILABLE"}}), DOUYIN_AUTH_REQUIRED),
+            (douyin_process({"ok": False, "error": {"code": "AUTH_REFRESH_FAILED"}}), DOUYIN_AUTH_REQUIRED),
+            (douyin_process({"ok": True, "data": {"err_no": 123, "err_msg": "登录失效"}}), DOUYIN_AUTH_REQUIRED),
+            (douyin_process({"ok": False, "error": {"code": "SCOPE_DENIED"}}), "DOUYIN_SCOPE_DENIED"),
+            (douyin_process({"ok": False, "data": {"err_no": 429}}), "RATE_LIMITED"),
+            (douyin_process({"ok": True, "data": {"err_no": 23, "err_msg": "fixture-secret"}}), "DOUYIN_API_ERROR"),
+            (douyin_process({"ok": True, "data": {"err_no": 0, "data": {"video_list": {}}}}), "DOUYIN_INVALID_RESPONSE"),
+            (subprocess.CompletedProcess([], 0, b"\xff", b""), "DOUYIN_INVALID_RESPONSE"),
+            (subprocess.CompletedProcess([], 1, b"", b"fixture-secret"), "DOUYIN_COMMAND_FAILED"),
+            (subprocess.CompletedProcess([], 0, b"x" * (MAX_BODY_BYTES + 1), b""), "RESPONSE_TOO_LARGE"),
+        ):
+            with self.subTest(reason=reason), patch("emotion_index.integrations.providers.douyin.subprocess.run") as runner:
+                if isinstance(process, Exception):
+                    runner.side_effect = process
+                else:
+                    runner.return_value = process
+                row, = douyin_feeds(config, DOUYIN_ENV)[0].collect_responses(lambda: NOW)
+                self.assertEqual((row.reason, row.body), (reason, None))
+                runner.assert_called_once()
+
+        with (
+            patch("emotion_index.integrations.providers.douyin.shutil.which", return_value=None),
+            patch("emotion_index.integrations.providers.douyin.Path.is_file", return_value=False),
+            patch("emotion_index.integrations.providers.douyin.subprocess.run") as runner,
+        ):
+            row, = douyin_feeds(config, {"EMOTION_INDEX_DOUYIN_ENABLED": "1"})[0].collect_responses(lambda: NOW)
+            self.assertEqual(row.reason, "DOUYIN_CLI_NOT_FOUND")
+            runner.assert_not_called()
+
+    def test_douyin_keeps_successful_page_if_next_page_fails_or_comments_disabled(self):
+        good = douyin_process({"ok": True, "data": {"err_no": 0, "data": {
+            "cursor": 3, "search_id": "search-id", "has_more": 1, "video_list": [{"item_id": "123"}],
+        }}})
+        limited = douyin_process({"ok": False, "error": {"message": "rate limit exceeded"}})
+        for field in ("comment_videos_per_query", "comment_page_size"):
+            config = {**US_FEEDS["douyin"], "max_pages": 3, "delay_seconds": 0, field: 0}
+            with self.subTest(field=field), patch(
+                "emotion_index.integrations.providers.douyin.subprocess.run", side_effect=[good, limited],
+            ) as runner:
+                rows = douyin_feeds(config, DOUYIN_ENV)[0].collect_responses(lambda: NOW)
+                self.assertEqual([(row.body, row.reason) for row in rows], [(good.stdout, None), (None, "RATE_LIMITED")])
+                self.assertEqual(runner.call_count, 2)
+
+    def test_douyin_registry_requires_bounded_parameters_and_safe_queries(self):
+        path = self.runtime / "feeds.json"
+        registry = load_feed_registry()
+        for market in Market:
+            good = registry[market.value]["douyin"]
+            for key, value in (
+                ("queries", {}), ("queries", {"BAD-KEY": "x"}), ("queries", {"ok": " "}),
+                ("queries", {"ok": "a" * 65}), ("queries", {"ok": "A股\n"}), ("queries", {"ok": "a\x00b"}),
+                ("count", 0), ("count", 51), ("count", True), ("publish_time", 30), ("publish_time", 1.0),
+                ("sort_type", 3), ("sort_type", -1), ("max_pages", 0), ("max_pages", 6),
+                ("comment_videos_per_query", -1), ("comment_videos_per_query", 11),
+                ("comment_page_size", -1), ("comment_page_size", 51), ("comment_page_size", False),
+                ("delay_seconds", -0.1), ("delay_seconds", 60.1), ("delay_seconds", float("nan")),
+                ("delay_seconds", float("inf")), ("delay_seconds", False),
+            ):
+                with self.subTest(market=market, key=key, value=value):
+                    registry[market.value]["douyin"] = {**good, key: value}
+                    path.write_text(json.dumps(registry), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "Invalid feed registry configuration"):
+                        load_feed_registry(path)
+            registry[market.value]["douyin"] = {
+                **good, "queries": {"theme": " " + "光" * 64 + " "}, "count": 50, "publish_time": 180,
+                "sort_type": 2, "max_pages": 5, "comment_videos_per_query": 10, "comment_page_size": 50,
+                "delay_seconds": 60,
+            }
+            path.write_text(json.dumps(registry), encoding="utf-8")
+            self.assertEqual(load_feed_registry(path), registry)
+            del registry[market.value]["douyin"]
+            path.write_text(json.dumps(registry), encoding="utf-8")
+            self.assertEqual(load_feed_registry(path), registry)
 
     def test_http_timeout_must_be_finite_and_positive_for_all_feeds(self):
         feed = Feed("news", "feed", "https://feeds.invalid/feed", lambda body: None)
@@ -465,7 +647,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(us["bluesky"]["responses"][0]["reason"], "TIMEOUT")
         self.assertEqual(us["stocktwits"]["status"], "PARTIAL")
         self.assertEqual(us["stocktwits"]["responses"][1]["reason"], "INVALID_RESPONSE")
-        self.assertEqual(len(load_available_responses(self.snapshot_path(Market.US, "stocktwits"), NOW)), 19)
+        self.assertEqual(len(load_available_responses(self.snapshot_path(Market.US, "stocktwits"), NOW)), 29)
         self.assertEqual(us["us_anchor"]["responses"][-1]["reason"], "SOURCE_NOT_CONFIGURED")
         self.assertEqual(us["us_anchor"]["responses"][0]["reason"], "SOURCE_NOT_CONFIGURED")
         self.assertFalse(self.snapshot_path(Market.US, "bluesky").exists())
@@ -585,7 +767,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(document["schema_version"], 2)
         self.assertEqual(document["batch_id"], first.stem)
         self.assertEqual(document["fetched_at"], document["available_at"])
-        self.assertEqual(len(load_available_responses(first, NOW)), 19)
+        self.assertEqual(len(load_available_responses(first, NOW)), 29)
 
         self.network.side_effect = public_api_stub
         retried = self.platforms(self.capture(append=True, scope="social"))["stocktwits"]
@@ -593,7 +775,7 @@ class CaptureTests(unittest.TestCase):
         second = raw / retried["snapshot"]
         self.assertNotEqual(second, first)
         self.assertEqual(first.read_bytes(), original)
-        self.assertEqual(len(load_available_responses(second, NOW)), 20)
+        self.assertEqual(len(load_available_responses(second, NOW)), 30)
         self.assertFalse(self.snapshot_path(Market.US, "stocktwits").exists())
         self.assertCountEqual(iter_platform_snapshot_paths(raw, "stocktwits", NOW.date()), (first, second))
 

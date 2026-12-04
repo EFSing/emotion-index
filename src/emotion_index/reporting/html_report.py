@@ -112,46 +112,46 @@ SECTOR_ORDER = (
 SECTOR_META: dict[str, dict[str, dict[str, str]]] = {
     "CN": {
         "TECH_GROWTH": {
-            "scope": "AI 算力、半导体芯片、云计算、科创成长",
+            "scope": "光模块、存储芯片、国产 AI 算力与科创成长",
             "anchor": "创业板指 (sz399006) + 科创50 (sh000688)",
-            "tickers": "000688.SH / 588000.SH",
+            "tickers": "588000.SH / 中际旭创 / 兆易创新 / 寒武纪",
         },
         "CYCLICAL_FINANCE": {
-            "scope": "银行、券商、煤炭、有色金属、钢铁与工业周期",
+            "scope": "银行、券商、保险、有色资源与工业周期",
             "anchor": "银行 ETF (sh512800)",
-            "tickers": "512800.SH / 512880.SH",
+            "tickers": "512800.SH / 512880.SH / 东方财富 / 紫金矿业",
         },
         "DEFENSIVE_DIVIDEND": {
-            "scope": "高股息红利、电力、公用事业与必需消费",
+            "scope": "高股息红利、水电、煤炭、油气与运营商",
             "anchor": "红利 ETF (sh510880)",
-            "tickers": "000922.CSI / 510880.SH",
+            "tickers": "510880.SH / 长江电力 / 中国神华 / 中国移动",
         },
         "HIGH_BETA_THEME": {
-            "scope": "中证2000 小微盘、高贝塔活跃资金与题材概念",
+            "scope": "中证2000 小微盘、连板、游资与热门题材",
             "anchor": "中证2000 ETF (sh563300)",
-            "tickers": "932000.CSI / 563300.SH",
+            "tickers": "932000.CSI / 563300.SH / 同花顺",
         },
     },
     "US": {
         "TECH_GROWTH": {
-            "scope": "AI、半导体芯片、云计算与大型科技成长股",
+            "scope": "AI 算力、光模块、存储芯片与大型科技成长股",
             "anchor": "纳指100 ETF (QQQ)",
-            "tickers": "XLK / SMH / NVDA",
+            "tickers": "SMH / NVDA / AVGO / MU / COHR",
         },
         "CYCLICAL_FINANCE": {
-            "scope": "银行投行、金融、工业周期与传统能源",
+            "scope": "银行、券商、工业周期、能源与有色资源",
             "anchor": "金融板块 ETF (XLF)",
-            "tickers": "XLF / XLI / XLE",
+            "tickers": "XLF / XLI / JPM / XOM / FCX",
         },
         "DEFENSIVE_DIVIDEND": {
-            "scope": "公用事业、必需消费、高股息红利与美债防御",
+            "scope": "公用事业、必需消费、高股息、医疗与美债",
             "anchor": "公用事业 ETF (XLU)",
-            "tickers": "XLU / XLP / SCHD",
+            "tickers": "XLU / SCHD / TLT / XLV / PG",
         },
         "HIGH_BETA_THEME": {
-            "scope": "罗素2000 小盘、创新成长与散户高贝塔热门题材",
+            "scope": "罗素2000 小盘、加密资产代理股与高贝塔题材",
             "anchor": "罗素2000 ETF (IWM)",
-            "tickers": "IWM / ARKK",
+            "tickers": "IWM / ARKK / TSLA / PLTR / MSTR",
         },
     },
 }
@@ -163,6 +163,7 @@ PLATFORM_META: dict[str, tuple[str, str]] = {
     "chinese_news": ("中文财经快讯", "华尔街见闻 / 新浪 / 东财 7×24"),
     "cls": ("财联社电报", "A 股盘中与收盘核心催化"),
     "xueqiu": ("雪球热议", "活跃个人投资者与核心标的讨论"),
+    "douyin": ("抖音搜索", "短视频文案与评论区散户情绪"),
     "taoguba": ("淘股吧社区", "A 股短线与题材散户讨论"),
     "jisilu": ("集思录社区", "低风险与套利资金风向"),
     "xhs": ("小红书", "可选极端情绪人工校准源"),
@@ -181,6 +182,7 @@ FLAG_NAMES = {
     "XHS_NOT_PROVIDED": "本日未导入小红书可选校准样本（已按自动公开源重算权重）",
     "XHS_NOT_SCORED": "已导入小红书样本，但本日未参与打分",
     "XUEQIU_COOKIE_EXPIRED_OR_UNAUTHORIZED": "雪球 Cookie 过期或未授权，本日已跳过雪球并自动重归一化权重",
+    "DOUYIN_AUTH_REQUIRED": "抖音 CLI 登录凭据过期或缺失，本日已跳过抖音并自动重归一化权重",
     "SOCIAL_OVERHEATED_VS_MARKET_WEAK": "社交情绪过热但盘面偏弱（留意预期透支 / 诱多风险）",
     "SOCIAL_PANIC_VS_MARKET_RESILIENT": "社交情绪恐慌但盘面仍有韧性（留意情绪冰点 / 反向信号）",
     "EXTREME_EUPHORIA_WARNING": "社交情绪进入极度狂热区间（≥ 80）",
@@ -198,6 +200,7 @@ DANGER_FLAGS = frozenset({
     "SOCIAL_OVERHEATED_VS_MARKET_WEAK",
     "DEGRADED_LEXICON",
     "XUEQIU_COOKIE_EXPIRED_OR_UNAUTHORIZED",
+    "DOUYIN_AUTH_REQUIRED",
 })
 BEIJING_TZ = timezone(timedelta(hours=8))
 

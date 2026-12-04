@@ -34,6 +34,9 @@
 | `EMOTION_INDEX_RSS_<US或CN>_<来源>_URL`、对应的 `_COOKIE` | 显式 RSS/RSSHub 地址及可选认证。URL 用逗号或换行分隔，可覆盖对应的默认路由。来源键包括 `XUEQIU`、`XUEQIU_USER`、`CLS`、`WALLSTREETCN`、`JIN10`，以及 CN 的 `SINA`、`GELONGHUI`、`TAOGUBA`、`JISILU` |
 | `EMOTION_INDEX_FINNHUB_TOKEN` | 可选，启用 Finnhub 免费市场与公司新闻 |
 | `EMOTION_INDEX_FINNHUB_SENTIMENT_ENABLED` | 可选，具有接口权限时设为 `1` 请求 `news-sentiment` |
+| `EMOTION_INDEX_DOUYIN_ENABLED` | 可选，设为 `1` 启用双市场抖音视频搜索与热门视频的评论采集 |
+| `EMOTION_INDEX_DOUYIN_BIN` | 可选的 CLI 可执行文件路径。省略时依次查找 PATH 和当前用户的默认安装目录 |
+| `EMOTION_INDEX_DOUYIN_TIMEOUT` | 每次 CLI 调用的超时秒数，默认 `30.0` |
 | `EMOTION_INDEX_CNN_FEAR_GREED_URL` | 可选的获授权 CNN 恐慌与贪婪指数 JSON 地址。返回 `fear_and_greed.score` 和带时区的 `fear_and_greed.timestamp`。留空时不发起请求 |
 | `EMOTION_INDEX_SMTP_HOST`、`EMOTION_INDEX_SMTP_FROM`、`EMOTION_INDEX_SMTP_TO` | SMTP 主机、发件邮箱、逗号分隔的收件邮箱。留空 HOST 可关闭邮件 |
 | `EMOTION_INDEX_SMTP_TLS`、`EMOTION_INDEX_SMTP_PORT`、`EMOTION_INDEX_SMTP_USER`、`EMOTION_INDEX_SMTP_PASSWORD` | 默认 `starttls` / 587，支持 `ssl` / 465。启用认证时同时设置用户名和密码 |
@@ -78,6 +81,7 @@ systemctl list-timers 'emotion-index-*'
 - JSON `schema_version=2`。大盘三轨和 `composite_score` 位于顶层，`sectors` 以四个板块枚举为键。缺失数值为 `null`。声量使用截止时可见的可用帖子数，历史读取排除本日和晚于截止的记录。无可用文本来源的日报保留趋势记录，但该日不进入声量基线。HTML 内的 `emotion-index-audit` JSON 与同日摘要相同。
 - Bluesky 每轮通过 AppView 读取 Stock Market、Trading 和 BlueStocks 三条面向多作者的公开讨论流。筛选与美股相关的原创帖，按帖子去重，并用 `configs/sectors.json` 的标的归属分配板块。该样本受各讨论流的选帖规则影响。
 - 设置 `EMOTION_INDEX_RSSHUB_BASE_URL` 后，CN 默认采集雪球热帖、今日话题和核心标的讨论，以及淘股吧总版、精华和集思录广场 `/jisilu/explore`。US 默认采集雪球核心标的讨论。淘股吧每条路由的请求超时为 30 秒。缺源时按可用来源重算权重。
+- 启用抖音前，在本地采集机或 Linux amd64 VPS 上用运行采集的同一系统账户执行 `douyin-open-cli auth login` 并扫码。systemd 模板的账户为 `emotion-index`。PC 设备 SDK 暂不支持 Linux arm64 的扫码授权。关闭抖音或登录失效且没有可用抖音样本时，日报按可用来源重算权重。登录失效会在日报标记，并在已配置 Bark 时发送提醒。
 - 盘面锚按可用分量等权。宽基与风格方向以 50 为中性，每 1 个百分点对应 10 分，单项约束在 0–100。A 股有足够量能历史时，将涨跌幅乘以当日量与之前 20 个交易日均量之比，倍率限定为 0.5–1.5。美股 VIX 以 20 为中性，每高 1 点扣 2 分，五日每上涨 1% 再扣 1 分。若 Yahoo 没有截止时可见的当日 VIX，使用同期冻结的 Cboe 当日收盘值。风格锚综合自身涨跌与相对宽基表现，防御风格跑赢在大盘部分表示偏避险。未到截止时刻可见、陈旧或不可用的报价不会进入计算。
 - SMTP 发送中文摘要和完整 HTML 附件。Bark 在极度狂热、极度恐慌、词典降级或雪球认证失败时触发。
 - rclone 增量归档到 `<remote>:EmotionIndex/` 下的 `raw/`、`ledger/`、`artifacts/daily/`、`artifacts/research/`、`cache/`。研究目录和缓存的 SQLite sidecar 文件（`-journal`、`-wal`、`-shm`）均排除。成功后才清理本地约定路径中超过 60 个 UTC 日的原始快照与收据，远端保留历史。计划服务共用 `flock` 锁，手工修改或备份运行数据时也使用该锁。恢复时分别把目录复制回 `.runtime/data/raw/`、`.runtime/data/ledger/`、`.runtime/artifacts/daily/`、`.runtime/artifacts/research/`、`.runtime/cache/`。

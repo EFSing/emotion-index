@@ -55,13 +55,13 @@ def _pattern(value: str, pattern: re.Pattern) -> None:
         raise ValueError
 
 
-def _integer(value: int, *, maximum: int) -> None:
-    if type(value) is not int or not 1 <= value <= maximum:
+def _integer(value: int, *, maximum: int, minimum: int = 1) -> None:
+    if type(value) is not int or not minimum <= value <= maximum:
         raise ValueError
 
 
-def _pagination(config: dict) -> None:
-    _integer(config["max_pages"], maximum=10)
+def _pagination(config: dict, *, max_pages: int = 10) -> None:
+    _integer(config["max_pages"], maximum=max_pages)
     delay = config["delay_seconds"]
     if type(delay) not in {int, float} or not isfinite(delay) or not 0 <= delay <= 60:
         raise ValueError
@@ -98,6 +98,28 @@ def _validate_cn(cn: dict) -> None:
     _integer(eastmoney["page_size"], maximum=100)
 
 
+def _douyin_keyword(value: str) -> None:
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 64 or not value.isprintable():
+        raise ValueError
+
+
+def _validate_douyin(config: dict) -> None:
+    if not isinstance(config, dict) or config.keys() != {
+        "queries", "count", "publish_time", "sort_type", "max_pages",
+        "comment_videos_per_query", "comment_page_size", "delay_seconds",
+    }:
+        raise ValueError
+    _mapping(config["queries"], _douyin_keyword)
+    _integer(config["count"], maximum=50)
+    _integer(config["sort_type"], minimum=0, maximum=2)
+    _integer(config["comment_videos_per_query"], minimum=0, maximum=10)
+    _integer(config["comment_page_size"], minimum=0, maximum=50)
+    publish_time = config["publish_time"]
+    if type(publish_time) is not int or publish_time not in {0, 1, 7, 180}:
+        raise ValueError
+    _pagination(config, max_pages=5)
+
+
 def load_feed_registry(path: Path = REGISTRY_PATH) -> dict:
     try:
         registry = json.loads(path.read_bytes())
@@ -107,6 +129,8 @@ def load_feed_registry(path: Path = REGISTRY_PATH) -> dict:
         _validate_cn(registry["CN"])
         for market in registry.values():
             _mapping(market["rsshub_default_paths"], lambda paths: _items(paths, _validate_rsshub_route))
+            if "douyin" in market:
+                _validate_douyin(market["douyin"])
     except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError) as error:
         raise ValueError("Invalid feed registry configuration") from error
     return registry
