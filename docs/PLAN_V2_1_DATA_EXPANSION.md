@@ -4,7 +4,6 @@
 > **文档定位**：本文件为已拍板定稿的 V2.1 工程实施方案（跨设备交接唯一开发蓝图）。所有新增与改动严格遵守 [AGENTS.md](../AGENTS.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[SPEC_V2.md](SPEC_V2.md) 与 [test_architecture.py](../tests/test_architecture.py) 的全部红线：
 > - 7 层单向无环架构（`domain` → `{sources, sentiment, research, reporting, integrations}` → `app`），`app` 层禁止直接导入 `os` 或做文件 I/O，纯计算层禁止 I/O、网络与系统时钟；
 > - 纯 Python 3.12+ 标准库，**零新增第三方依赖**，**严禁 `akshare`**；
-> - **严禁**任何验证码绕过、签名逆向硬破解或反爬对抗代码；
 > - 严守 Point-in-Time 防未来泄漏契约（`published_at <= available_at <= cutoff_at`），历史回溯数据物理隔离并强制标记 `POST_HOC_UNVERIFIED`；
 > - 保留 DeepSeek 谷值 5 折门禁、内容哈希 SQLite 缓存与每日配额事务。
 

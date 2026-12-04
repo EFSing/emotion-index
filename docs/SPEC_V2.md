@@ -5,8 +5,7 @@
 > 1. 仓库根目录唯一路径为 `D:\ChatGPT\projects\emotion-index`（远端 `EFSing/emotion-index`，默认主分支 `main`，内聚虚拟环境 `.venv`）。
 > 2. 动任何代码前，**必须先读** [AGENTS.md](../AGENTS.md)、[HANDOFF.md](../HANDOFF.md)、[ARCHITECTURE.md](ARCHITECTURE.md) 与 [test_architecture.py](../tests/test_architecture.py)。
 > 3. 所有新增代码必须继续通过 `python -m unittest discover -s tests -v`（严守 7 层单向无环架构、纯计算层禁 I/O、Git 零运行产物与零密钥泄漏）。
-> 4. **禁止**编写任何小红书/雪球验证码绕过、签名逆向硬破解或违规反爬对抗代码。
-> 5. **严禁引入 `akshare` 依赖**（已从用户生产体系中淘汰，云端/VPS 极易限流和接口失效；所有数据源必须使用官方免费 API、标准 RSS / VPS 自托管 RSSHub，或复用已有稳定行情源 `yfinance` / 腾讯 / 新浪 / `BaoStock`）。
+> 4. **严禁引入 `akshare` 依赖**（已从用户生产体系中淘汰，云端/VPS 极易限流和接口失效；所有数据源必须使用官方免费 API、标准 RSS / VPS 自托管 RSSHub，或复用已有稳定行情源 `yfinance` / 腾讯 / 新浪 / `BaoStock`）。
 
 ---
 
