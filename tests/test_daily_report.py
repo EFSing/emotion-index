@@ -847,6 +847,35 @@ class DailyReportTests(unittest.TestCase):
         self.assertIn("Reddit 散户热度榜", us_html)
         self.assertIn("$QQQ", us_html)
 
+    def test_cn_daily_report_weights_and_displays_taoguba_with_missing_sources(self):
+        def community_rss(request, timeout):
+            if request.full_url == "https://feeds.invalid/taoguba/zongban?limit=20":
+                published = CN_CAPTURE - timedelta(minutes=20)
+                stream = io.BytesIO((
+                    f"<rss><channel><item><link>https://forum.invalid/cn/1</link><title>盘中观察</title>"
+                    f"<pubDate>{published.isoformat()}</pubDate></item></channel></rss>"
+                ).encode())
+                stream.code = 200
+                return stream
+            return self.public_api(request, timeout)
+
+        self.provider.side_effect = community_rss
+        capture_market(Market.CN, self.runtime, clock=lambda: CN_CAPTURE, env={
+            "EMOTION_INDEX_RSS_CN_CLS_URL": "https://feeds.invalid/cls",
+            "EMOTION_INDEX_RSS_CN_TAOGUBA_URL": "https://feeds.invalid/taoguba/zongban?limit=20",
+        })
+        html, summary = self.verify_report(*self.cli_report(Market.CN), Market.CN)
+        weights = summary["effective_weights"]
+        self.assertEqual(set(weights), {"cls", "taoguba"})
+        self.assertAlmostEqual(weights["cls"], 5 / 9)
+        self.assertAlmostEqual(weights["taoguba"], 4 / 9)
+        self.assertEqual(set(summary["missing_automatic_platforms"]), {"chinese_news", "xueqiu", "jisilu"})
+        source = summary["audit"]["scoring"]["sources"]["taoguba"]
+        self.assertEqual((source["status"], source["parsed_posts"]), ("VERIFIED", 1))
+        row, = (row for row in re.findall(r"<tr>.*?</tr>", html) if 'class="plat-name">淘股吧社区' in row)
+        self.assertIn("A 股短线与题材散户讨论", row)
+        self.assertIn("<span>44%</span>", row)
+
     def test_yahoo_duplicate_same_day_timestamps_keep_latest_bar_and_recovered_xueqiu_clears_alert(self):
         # Yahoo chart API often appends a second intraday/close timestamp for the latest session.
         original_api = self.public_api

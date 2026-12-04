@@ -17,11 +17,14 @@ from urllib.parse import parse_qs, urlsplit
 from emotion_index.app.cli import main
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import ObservationWindow, parse_utc_timestamp
-from emotion_index.integrations.capture import capture_market, iter_platform_snapshot_paths, load_available_responses
+from emotion_index.integrations.capture import (
+    capture_market, iter_platform_snapshot_paths, load_available_responses, load_capture_receipts, market_local_date,
+)
 from emotion_index.integrations.frozen_posts import load_apewisdom_heat, load_market_config
 from emotion_index.integrations.providers.bluesky import feeds as bluesky_feeds
 from emotion_index.integrations.providers.cn_flash import EASTMONEY_URL, SINA_URL, WSCN_URL
 from emotion_index.integrations.providers.feed_registry import load_feed_registry
+from emotion_index.integrations.providers.http import HTTP_TIMEOUT, Feed, PaginatedFeed
 from emotion_index.integrations.providers.rss_feeds import feeds as rss_feeds
 from emotion_index.integrations.providers.stocktwits import feeds as stocktwits_feeds
 from emotion_index.integrations.providers.us_anchor import CBOE_VIX_URL
@@ -179,11 +182,11 @@ class CaptureTests(unittest.TestCase):
             load_available_responses(path, first.replace(tzinfo=None))
 
     def test_cn_capture_has_all_routes_and_no_us_requests(self):
-        names = ("xueqiu", "xueqiu_user", "cls", "wallstreetcn", "jin10", "sina", "jisilu")
+        names = ("xueqiu", "xueqiu_user", "cls", "wallstreetcn", "jin10", "sina", "jisilu", "taoguba")
         env = {f"EMOTION_INDEX_RSS_CN_{name.upper()}_URL": f"https://feeds.invalid/cn/{name}" for name in names}
         env["EMOTION_INDEX_RSS_US_CLS_URL"] = "https://feeds.invalid/us/cls"
         platforms = self.platforms(self.capture(Market.CN, env=env))
-        self.assertEqual(set(platforms), {"xueqiu", "cls", "chinese_news", "jisilu", "cn_anchor", "xhs"})
+        self.assertEqual(set(platforms), {"xueqiu", "cls", "chinese_news", "jisilu", "taoguba", "cn_anchor", "xhs"})
         self.assertEqual({row["source"] for row in platforms["cn_anchor"]["responses"]}, {
             "tencent:sh000001", "tencent:sh000300", "tencent:sz399006", "tencent:sh000688",
             "tencent:sh512800", "tencent:sh510880", "tencent:sh563300",
@@ -289,26 +292,126 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual([(query["fastColumn"], query["pageSize"]) for query in eastmoney],
                          [(["102"], ["50"]), (["103"], ["50"])])
 
-    def test_rsshub_defaults_and_legacy_multi_url_overrides(self):
+    def test_rsshub_defaults_expand_for_both_markets(self):
+        base = "https://rsshub.invalid/prefix"
+        env = {"EMOTION_INDEX_RSSHUB_BASE_URL": base + "/"}
+        cn_xueqiu = ["/xueqiu/hots", "/xueqiu/today?limit=20"] + [
+            f"/xueqiu/stock_comments/{code}" for code in
+            ("SH000001", "SZ399006", "SH588000", "SH512880", "SH510880", "SH563300")
+        ]
+        us_xueqiu = [f"/xueqiu/stock_comments/{code}" for code in ("SPY", "QQQ", "NVDA", "XLF", "XLU", "IWM")]
+        for market, xueqiu, other in (
+            (Market.US, us_xueqiu, {
+                "/wallstreetcn/live/global", "/wallstreetcn/live/us-stock", "/cls/telegraph", "/jin10",
+            }),
+            (Market.CN, cn_xueqiu, {
+                "/cls/telegraph", "/cls/depth/1000", "/cls/hot", "/wallstreetcn/news/a-stock", "/wallstreetcn/hot",
+                "/jin10", "/sina/news/roll", "/gelonghui/live", "/taoguba/zongban?limit=20",
+                "/taoguba/jinghua?limit=15", "/jisilu/explore",
+            }),
+        ):
+            with self.subTest(market=market):
+                feeds = rss_feeds(market, env)
+                paths = [feed.url.removeprefix(base) for feed in feeds if feed.url.startswith(base)]
+                self.assertCountEqual(paths, [*xueqiu, *other])
+                self.assertEqual([feed.url for feed in feeds if feed.platform == "xueqiu" and feed.url],
+                                 [base + path for path in xueqiu])
+                self.assertTrue(all(feed.timeout == (30.0 if feed.platform == "taoguba" else HTTP_TIMEOUT)
+                                    for feed in feeds))
+        self.assertEqual({feed.url for feed in rss_feeds(Market.US, env) if feed.platform == "us_news"},
+                         set(US_FEEDS["us_news_rss"].values()))
+
+    def test_rsshub_legacy_overrides_replace_the_matching_defaults(self):
         base = "https://rsshub.invalid/prefix"
         env = {
             "EMOTION_INDEX_RSSHUB_BASE_URL": base + "/",
             "EMOTION_INDEX_RSS_CN_CLS_URL": " https://feeds.invalid/1,\r\nhttps://feeds.invalid/2 ",
             "EMOTION_INDEX_RSS_CN_CLS_COOKIE": "session=synthetic-cookie",
+            "EMOTION_INDEX_RSS_CN_XUEQIU_URL": "https://feeds.invalid/custom/xueqiu",
+            "EMOTION_INDEX_RSS_CN_TAOGUBA_URL": "https://feeds.invalid/custom/taoguba",
+            "EMOTION_INDEX_RSS_CN_TAOGUBA_COOKIE": "session=synthetic-taoguba-cookie",
         }
         cn = rss_feeds(Market.CN, env)
         self.assertEqual([(feed.source, feed.url) for feed in cn if feed.platform == "cls"],
                          [("cls", "https://feeds.invalid/1"), ("cls:2", "https://feeds.invalid/2")])
         self.assertTrue(all(feed.headers == (("Cookie", "session=synthetic-cookie"),)
                             for feed in cn if feed.platform == "cls"))
-        self.assertEqual({feed.url.removeprefix(base) for feed in cn if feed.url.startswith(base)}, {
-            "/wallstreetcn/news/a-stock", "/wallstreetcn/hot", "/jin10", "/sina/news/roll", "/gelonghui/live", "/jisilu",
+        for platform in ("xueqiu", "taoguba"):
+            self.assertEqual([feed.url for feed in cn if feed.platform == platform and feed.url],
+                             [f"https://feeds.invalid/custom/{platform}"])
+        taoguba, = (feed for feed in cn if feed.platform == "taoguba")
+        self.assertEqual(taoguba.headers, (("Cookie", "session=synthetic-taoguba-cookie"),))
+        self.assertEqual(taoguba.timeout, 30.0)
+
+    def test_xueqiu_stock_comments_503_keeps_successful_rsshub_routes(self):
+        def feed_api(request, timeout):
+            url = urlsplit(request.full_url)
+            if url.path == "/xueqiu/stock_comments/SH588000":
+                raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"Upstream unavailable"))
+            return public_api_stub(request, timeout)
+
+        self.network.side_effect = feed_api
+        platforms = self.platforms(self.capture(Market.CN, scope="social", env={
+            "EMOTION_INDEX_RSSHUB_BASE_URL": "https://feeds.invalid",
+        }))
+        self.assertEqual(platforms["xueqiu"]["status"], "PARTIAL")
+        failed, = (row for row in platforms["xueqiu"]["responses"] if row["http_status"] == 503)
+        self.assertEqual((failed["source"], failed["reason"]), ("xueqiu:5", "HTTP_503"))
+        successful = load_available_responses(self.snapshot_path(Market.CN, "xueqiu"), NOW)
+        self.assertEqual([row.source for row in successful], [
+            "xueqiu", "xueqiu:2", "xueqiu:3", "xueqiu:4", "xueqiu:6", "xueqiu:7", "xueqiu:8",
+        ])
+        raw = self.snapshot_path(Market.CN, "xueqiu").parent.parent
+        receipt, = load_capture_receipts(raw, Market.CN, market_local_date(Market.CN, NOW))
+        self.assertTrue(receipt.checked_xueqiu)
+        self.assertEqual(receipt.flags, ())
+
+        self.assertEqual(platforms["taoguba"]["status"], "CAPTURED")
+        rsshub_calls = {call.args[0].full_url: call.kwargs["timeout"] for call in self.network.call_args_list
+                        if urlsplit(call.args[0].full_url).hostname == "feeds.invalid"}
+        self.assertEqual({url: timeout for url, timeout in rsshub_calls.items() if "/taoguba/" in url}, {
+            "https://feeds.invalid/taoguba/zongban?limit=20": 30.0,
+            "https://feeds.invalid/taoguba/jinghua?limit=15": 30.0,
         })
-        us = rss_feeds(Market.US, env)
-        self.assertEqual({feed.url.removeprefix(base) for feed in us if feed.url.startswith(base)}, {
-            "/wallstreetcn/live/global", "/wallstreetcn/live/us-stock", "/cls/telegraph", "/jin10",
-        })
-        self.assertEqual({feed.url for feed in us if feed.platform == "us_news"}, set(US_FEEDS["us_news_rss"].values()))
+        self.assertEqual(rsshub_calls["https://feeds.invalid/jisilu/explore"], HTTP_TIMEOUT)
+
+    def test_unconfigured_taoguba_appears_in_cn_capture_receipt(self):
+        taoguba = self.platforms(self.capture(Market.CN, scope="social"))["taoguba"]
+        self.assertEqual(taoguba["status"], "UNAVAILABLE")
+        row, = taoguba["responses"]
+        self.assertEqual((row["source"], row["reason"]), ("taoguba", "SOURCE_NOT_CONFIGURED"))
+
+    def test_http_timeout_must_be_finite_and_positive_for_all_feeds(self):
+        feed = Feed("news", "feed", "https://feeds.invalid/feed", lambda body: None)
+        paginated = PaginatedFeed("news", "feed", feed.url, feed.validate, max_pages=1,
+                                  next_url=lambda url, body: None)
+        for configured in (feed, paginated):
+            self.assertEqual(configured.timeout, HTTP_TIMEOUT)
+            for timeout in (0, -1, float("inf"), float("nan"), "10"):
+                with self.subTest(feed=type(configured), timeout=timeout):
+                    with self.assertRaisesRegex(ValueError, "timeout must be finite and positive"):
+                        replace(configured, timeout=timeout)
+
+    def test_rsshub_registry_accepts_only_canonical_bounded_limit_queries(self):
+        path = self.runtime / "feeds.json"
+        registry = load_feed_registry()
+        for query in ("", "?limit=1", "?limit=20", "?limit=100"):
+            with self.subTest(query=query):
+                route = "/xueqiu/today" + query
+                registry["CN"]["rsshub_default_paths"]["xueqiu"] = [route]
+                path.write_text(json.dumps(registry), encoding="utf-8")
+                self.assertEqual(load_feed_registry(path)["CN"]["rsshub_default_paths"]["xueqiu"], [route])
+        for route in (
+            "/feed?limit=0", "/feed?limit=101", "/feed?limit=-1", "/feed?limit=01", "/feed?limit=",
+            "/feed?", "/feed?token=x", "/feed?foo=1", "/feed?limit=1&limit=20", "/feed?limit=1&token=x",
+            "/feed?limit=%32%30", "/feed?limit=2２", "/feed?limit=2\n0", "/feed?limit=1#", "/feed#item",
+            "//example.invalid/feed", "https://example.invalid/feed", "/feed/../other", "/feed with spaces",
+        ):
+            with self.subTest(route=route):
+                registry["CN"]["rsshub_default_paths"]["xueqiu"] = [route]
+                path.write_text(json.dumps(registry), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Invalid feed registry configuration"):
+                    load_feed_registry(path)
 
     def test_feed_registry_rejects_invalid_bounds_uris_and_credentials(self):
         path = self.runtime / "feeds.json"

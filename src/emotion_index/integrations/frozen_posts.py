@@ -293,8 +293,9 @@ def parse_response_posts(
             fields, parse = JSON_NEWS[source]
             rows = read_json_rows(response.body, *fields)
         else:
-            rows = _feed_rows(response.body)
-            parse = _feed_post
+            rows, channel_link = _feed_rows(response.body)
+            symbols = _xueqiu_channel_symbols(channel_link) if platform == "xueqiu" else ()
+            parse = partial(_feed_post, symbols=symbols)
     if not isinstance(rows, list):
         raise ValueError("invalid frozen posts")
     posts = []
@@ -376,17 +377,29 @@ def _stocktwits_post(row: dict, platform: str, response: Response) -> SocialPost
     )
 
 
-def _feed_rows(body: bytes) -> list[ElementTree.Element]:
+def _feed_rows(body: bytes) -> tuple[list[ElementTree.Element], str | None]:
     if b"\x00" in body or b"<!DOCTYPE" in body.upper():
         raise ValueError("invalid XML feed")
     root = ElementTree.fromstring(body)
     if root.tag == "rss":
-        return root.findall("channel/item")
+        return root.findall("channel/item"), root.findtext("channel/link")
     if root.tag == f"{{{ATOM}}}feed":
-        return root.findall(f"{{{ATOM}}}entry")
+        return root.findall(f"{{{ATOM}}}entry"), None
     if root.tag == "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF":
-        return root.findall(f"{{{RSS1}}}item")
+        return root.findall(f"{{{RSS1}}}item"), None
     raise ValueError("unknown XML feed")
+
+
+def _xueqiu_channel_symbols(channel_link: str | None) -> tuple[str, ...]:
+    match = re.fullmatch(r"https?://(?:www\.)?xueqiu\.com/S/([A-Za-z0-9.-]+)/?",
+                         (channel_link or "").strip(), flags=re.IGNORECASE | re.ASCII)
+    if match is None:
+        return ()
+    code = match[1].upper()
+    mainland = re.fullmatch(r"(SH|SZ)([0-9]{6})", code)
+    if mainland:
+        return (f"{mainland[2]}.{mainland[1]}",)
+    return (code,) if re.fullmatch(r"[A-Z][A-Z0-9.-]{0,9}", code) else ()
 
 
 class _FeedText(HTMLParser):
@@ -475,7 +488,9 @@ JSON_NEWS = {
 }
 
 
-def _feed_post(row: ElementTree.Element, platform: str, response: Response) -> SocialPost:
+def _feed_post(
+    row: ElementTree.Element, platform: str, response: Response, *, symbols: tuple[str, ...] = (),
+) -> SocialPost:
     fields = {}
     for child in row:
         key = child.tag.rsplit("}", 1)[-1]
@@ -496,8 +511,12 @@ def _feed_post(row: ElementTree.Element, platform: str, response: Response) -> S
                 raise ValueError("feed publication requires an explicit timezone")
             published = published.astimezone(timezone.utc)
     text = _news_text(*(fields.get(key, "") for key in ("title", "encoded", "content", "description", "summary")))
-    # The per-market capture route provides the scope. Prefer the shared item link across overlapping feeds.
-    post_id = fields.get("link") or fields.get("guid") or fields.get("id")
+    if platform == "taoguba":
+        text = " ".join(text.replace("登录后可查看完整文章", "").split())
+    # Xueqiu comments can share a quoted article link but have distinct GUIDs.
+    preferred, fallback = ("guid", "link") if platform == "xueqiu" else ("link", "guid")
+    post_id = fields.get(preferred) or fields.get(fallback) or fields.get("id")
     if not post_id:
         post_id = sha256((published.isoformat() + "\n" + text).encode("utf-8")).hexdigest()
-    return _post(platform, response, post_id, fields.get("author", fields.get("creator", "")), published, text)
+    return _post(platform, response, post_id, fields.get("author", fields.get("creator", "")), published, text,
+                 symbols=symbols)

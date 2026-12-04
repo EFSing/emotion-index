@@ -11,9 +11,10 @@
   },
   "CN": {
     "automatic": {
-      "cls": 0.30,
-      "chinese_news": 0.35,
-      "xueqiu": 0.25,
+      "cls": 0.25,
+      "chinese_news": 0.25,
+      "xueqiu": 0.20,
+      "taoguba": 0.20,
       "jisilu": 0.10
     },
     "xhs_weight": 0.40

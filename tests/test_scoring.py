@@ -18,7 +18,8 @@ from emotion_index.domain.models import SocialPost
 from emotion_index.integrations.deepseek_client import (
     MODEL_NAME, PROMPT_VERSION, DeepSeekClient, DeepSeekUnavailable, PeakHoursError, configured_daily_limit,
 )
-from emotion_index.integrations.frozen_posts import capture_dates
+from emotion_index.integrations.frozen_posts import capture_dates, parse_response_posts
+from emotion_index.integrations.providers.http import Response
 from emotion_index.integrations.score_cache import ScoreCache
 
 CAPTURED = datetime(2026, 11, 27, 8, tzinfo=timezone.utc)
@@ -430,6 +431,75 @@ class ScoringTests(unittest.TestCase):
         result = self.score(cutoff_at=CAPTURED)
         self.assertEqual({row["post_id"] for row in result["scores"]},
                          {self.bluesky(number)["uri"] for number in (1, 2, 3)})
+
+    def test_xueqiu_stock_comments_use_channel_symbols_and_distinct_comment_ids(self):
+        ids = ("https://xueqiu.com/101/201", "https://xueqiu.com/102/202")
+        published = CAPTURED - timedelta(hours=1)
+        items = "".join(
+            f"<item><title>Market comment {index}</title><guid>{post_id}</guid>"
+            "<link>https://wire.invalid/shared</link>"
+            f"<pubDate>{published.isoformat()}</pubDate></item>"
+            for index, post_id in enumerate(ids, 1)
+        )
+        for market, code, ticker, sector in (
+            (Market.CN, "SH588000", "588000.SH", "TECH_GROWTH"),
+            (Market.US, "SPY", "SPY", "BROAD_MARKET"),
+        ):
+            with self.subTest(market=market):
+                body = f"<rss><channel><link>https://xueqiu.com/S/{code}</link>{items}</channel></rss>".encode()
+                response = Response("xueqiu:2", body=body, fetched_at=CAPTURED)
+                posts, rejected = parse_response_posts("xueqiu", market, response, frozenset())
+                self.assertEqual(rejected, 0)
+                self.assertEqual([(post.tickers, post.published_at, post.available_at) for post in posts],
+                                 [((ticker,), published, CAPTURED)] * 2)
+                self.freeze("xueqiu", (response.source, CAPTURED, body), market=market)
+                result = self.score(market, capture_date=DAY, cutoff_at=CAPTURED)
+                self.assertEqual(result["audit"]["duplicate_posts"], 0)
+                self.assertEqual({post["post_id"]: post["routed_sector"] for post in result["scores"]},
+                                 dict.fromkeys(ids, sector))
+
+    def test_xueqiu_channel_symbols_require_a_matching_rss_link_and_platform(self):
+        item = (
+            "<item><title>Market commentary</title><link>https://wire.invalid/article</link>"
+            "<pubDate>Fri, 27 Nov 2026 07:00:00 GMT</pubDate></item>"
+        )
+        for platform, channel_link, symbols in (
+            ("xueqiu", "HTTP://WWW.XUEQIU.COM/s/sz399006/", ("399006.SZ",)),
+            ("xueqiu", "https://xueqiu.com/S/sh000001", ("000001.SH",)),
+            ("xueqiu", "https://xueqiu.com/S/brk.b", ("BRK.B",)),
+            ("xueqiu", "https://xueqiu.com/S/123456", ()),
+            ("xueqiu", "https://xueqiu.com/S/SPY?source=fixture", ()),
+            ("xueqiu", "https://xueqiu.com.invalid/S/SPY", ()),
+            ("xueqiu", "https://xueqiu.com/today", ()),
+            ("chinese_news", "https://xueqiu.com/S/SPY", ()),
+        ):
+            with self.subTest(platform=platform, channel_link=channel_link):
+                body = f"<rss><channel><link>{channel_link}</link>{item}</channel></rss>".encode()
+                rows, rejected = parse_response_posts(
+                    platform, Market.CN, Response(platform, body=body, fetched_at=CAPTURED), frozenset(),
+                )
+                self.assertEqual(rejected, 0)
+                post, = rows
+                self.assertEqual((post.post_id, post.tickers), ("https://wire.invalid/article", symbols))
+
+    def test_taoguba_rss_removes_login_prompt_and_rejects_empty_excerpt(self):
+        body = """<rss><channel>
+          <item><link>https://forum.invalid/1</link><guid>ignored-guid</guid>
+            <description><![CDATA[ <p>盘中  观察</p><br>登录后可查看完整文章 ]]></description>
+            <pubDate>Fri, 27 Nov 2026 07:00:00 GMT</pubDate></item>
+          <item><guid>empty-excerpt</guid><description>登录后可查看完整文章</description>
+            <pubDate>Fri, 27 Nov 2026 07:00:00 GMT</pubDate></item>
+        </channel></rss>""".encode()
+        response = Response("taoguba", body=body, fetched_at=CAPTURED)
+        rows, rejected = parse_response_posts("taoguba", Market.CN, response, frozenset())
+        self.assertEqual(rejected, 1)
+        post, = rows
+        self.assertEqual((post.post_id, post.text), ("https://forum.invalid/1", "盘中 观察"))
+
+        self.freeze("taoguba", (response.source, CAPTURED, body), market=Market.CN)
+        result = self.score(Market.CN, capture_date=DAY, cutoff_at=CAPTURED)
+        self.assertEqual(result["audit"]["sources"]["taoguba"]["invalid_rows"], 1)
+        self.assertEqual(result["audit"]["eligible_posts"], 1)
 
     def test_investing_stocks_rss_uses_source_specific_utc_publication_time(self):
         body = b"""<rss><channel>

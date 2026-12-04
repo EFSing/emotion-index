@@ -15,6 +15,7 @@ NAME = re.compile(r"[a-z0-9_]+")
 SLUG = re.compile(r"[a-z0-9-]+")
 FEED_URI = re.compile(r"at://did:[A-Za-z0-9:._%-]+/app\.bsky\.feed\.generator/[A-Za-z0-9._~-]+")
 ROUTE = re.compile(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
+ROUTE_QUERY = re.compile(r"limit=(?:[1-9][0-9]?|100)")
 LEGACY_RSS_SOURCES = ("xueqiu", "xueqiu_user", "wallstreetcn", "jin10", "cls")
 SECRET_QUERY_KEYS = {"key", "api_key", "apikey", "token", "access_key", "access_token", "code", "password"}
 
@@ -26,6 +27,11 @@ def _public_http_url(value: str) -> bool:
         and not parts.fragment
         and not any(key.casefold() in SECRET_QUERY_KEYS for key, _ in parse_qsl(parts.query, keep_blank_values=True))
     )
+
+
+def _validate_rsshub_route(value: str) -> bool:
+    path, separator, query = value.partition("?")
+    return ROUTE.fullmatch(path) is not None and (not separator or ROUTE_QUERY.fullmatch(query) is not None)
 
 
 def _items(values: list, check) -> None:
@@ -100,7 +106,7 @@ def load_feed_registry(path: Path = REGISTRY_PATH) -> dict:
         _validate_us(registry["US"])
         _validate_cn(registry["CN"])
         for market in registry.values():
-            _mapping(market["rsshub_default_paths"], lambda paths: _items(paths, ROUTE.fullmatch))
+            _mapping(market["rsshub_default_paths"], lambda paths: _items(paths, _validate_rsshub_route))
     except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError) as error:
         raise ValueError("Invalid feed registry configuration") from error
     return registry
@@ -113,7 +119,7 @@ def rss_routes(
     base = env.get("EMOTION_INDEX_RSSHUB_BASE_URL", "").strip().rstrip("/")
     if base and (not _public_http_url(base) or urlsplit(base).query):
         raise ValueError("Invalid EMOTION_INDEX_RSSHUB_BASE_URL")
-    legacy_sources = LEGACY_RSS_SOURCES + (("sina", "jisilu") if market is Market.CN else ())
+    legacy_sources = LEGACY_RSS_SOURCES + (("sina", "jisilu", "taoguba") if market is Market.CN else ())
     routes = []
     for source in dict.fromkeys((*legacy_sources, *defaults)):
         prefix = f"EMOTION_INDEX_RSS_{market.value}_{source.upper()}"

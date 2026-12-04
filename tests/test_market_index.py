@@ -128,9 +128,9 @@ class MarketIndexTests(unittest.TestCase):
             PostSentiment(auxiliary, -1, EmotionState.ANXIOUS),
         )
         text = self.text_snapshot(Market.CN, (primary, auxiliary), scores).buckets[0]
-        self.assertAlmostEqual(dict(text.effective_weights)["xueqiu"], 0.25 / 0.35)
-        self.assertAlmostEqual(text.text_emotion_index, 100 * 0.25 / 0.35)
-        self.assertEqual(set(text.missing_automatic_platforms), {"cls", "chinese_news"})
+        self.assertAlmostEqual(dict(text.effective_weights)["xueqiu"], 2 / 3)
+        self.assertAlmostEqual(text.text_emotion_index, 100 * 2 / 3)
+        self.assertEqual(set(text.missing_automatic_platforms), {"cls", "chinese_news", "taoguba"})
         self.assertEqual(text.flags, (TextFlag.XHS_NOT_PROVIDED,))
 
         unscored = self.text_snapshot(Market.CN, (primary, auxiliary, xhs), scores).buckets[0]
@@ -141,8 +141,8 @@ class MarketIndexTests(unittest.TestCase):
 
         xhs_score = PostSentiment(xhs, -1, EmotionState.PANIC_CAPITULATION)
         calibrated = self.text_snapshot(Market.CN, (primary, auxiliary, xhs), (*scores, xhs_score)).buckets[0]
-        self.assertAlmostEqual(dict(calibrated.effective_weights)["xueqiu"], 0.6 * 0.25 / 0.35)
-        self.assertAlmostEqual(dict(calibrated.effective_weights)["jisilu"], 0.6 * 0.10 / 0.35)
+        self.assertAlmostEqual(dict(calibrated.effective_weights)["xueqiu"], 0.4)
+        self.assertAlmostEqual(dict(calibrated.effective_weights)["jisilu"], 0.2)
         self.assertEqual(dict(calibrated.effective_weights)["xhs"], 0.4)
 
         xhs_only = self.text_snapshot(Market.CN, (xhs,), (xhs_score,)).buckets[0]
@@ -204,12 +204,12 @@ class MarketIndexTests(unittest.TestCase):
         self.assertEqual(broad.euphoria_ratio, 1 / 3)
         self.assertEqual(broad.panic_ratio, 1 / 3)
 
-    def test_pr6_market_weights_and_stocktwits_label_domain(self):
+    def test_market_weights_and_stocktwits_label_domain(self):
         self.assertEqual(dict(self.weights[Market.US].automatic), {
             "stocktwits": 0.25, "us_news": 0.25, "bluesky": 0.20, "chinese_news": 0.15, "xueqiu": 0.15,
         })
         self.assertEqual(dict(self.weights[Market.CN].automatic), {
-            "cls": 0.30, "chinese_news": 0.35, "xueqiu": 0.25, "jisilu": 0.10,
+            "cls": 0.25, "chinese_news": 0.25, "xueqiu": 0.20, "taoguba": 0.20, "jisilu": 0.10,
         })
         self.assertEqual((self.weights[Market.US].xhs_weight, self.weights[Market.CN].xhs_weight), (0.30, 0.40))
         post = self.post(Market.US, "stocktwits", "fixture").post

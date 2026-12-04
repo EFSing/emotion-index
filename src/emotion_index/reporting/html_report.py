@@ -162,7 +162,8 @@ BROAD_ANCHOR_DESC = {
 PLATFORM_META: dict[str, tuple[str, str]] = {
     "chinese_news": ("中文财经快讯", "华尔街见闻 / 新浪 / 东财 7×24"),
     "cls": ("财联社电报", "A 股盘中与收盘核心催化"),
-    "xueqiu": ("雪球热议", "活跃个人投资者讨论"),
+    "xueqiu": ("雪球热议", "活跃个人投资者与核心标的讨论"),
+    "taoguba": ("淘股吧社区", "A 股短线与题材散户讨论"),
     "jisilu": ("集思录社区", "低风险与套利资金风向"),
     "xhs": ("小红书", "可选极端情绪人工校准源"),
     "stocktwits": ("StockTwits", "美股社区与原生多空标签"),

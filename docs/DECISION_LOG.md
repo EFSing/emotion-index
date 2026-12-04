@@ -56,3 +56,8 @@
 
 - 根据项目方要求，从 [AGENTS.md](../AGENTS.md)、[docs/SPEC_V2.md](SPEC_V2.md) 与 [docs/PLAN_V2_1_DATA_EXPANSION.md](PLAN_V2_1_DATA_EXPANSION.md) 中移除“禁止反爬对抗代码”的文档红线。
 - 其余核心工程约束保持不变：7 层单向无环架构、纯计算层禁 I/O、零 `akshare` 依赖、点时防泄漏契约（`published_at <= available_at <= cutoff_at`）、DeepSeek 谷值 5 折门禁与零运行产物/凭证入库。
+
+## 2026-12-04 · 扩充双市场 RSSHub 讨论路由
+
+- CN 新增淘股吧独立社区来源，默认采集总版和精华。雪球默认采集 CN 热帖、今日话题及双市场各六个核心标的的评论。集思录默认路径修正为 `/jisilu/explore`。
+- CN 自动源权重调整为财联社 25%、中文快讯 25%、雪球 20%、淘股吧 20%、集思录 10%，媒体快讯与社区讨论各占一半。小红书有可用数据时占 40%。

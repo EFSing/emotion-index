@@ -5,7 +5,7 @@ from xml.etree import ElementTree
 
 from emotion_index.domain.market import Market
 from emotion_index.integrations.providers.feed_registry import load_feed_registry, rss_routes
-from emotion_index.integrations.providers.http import Feed
+from emotion_index.integrations.providers.http import HTTP_TIMEOUT, Feed
 
 
 def _validate(body: bytes) -> str | None:
@@ -31,10 +31,11 @@ def feeds(market: Market, env: Mapping[str, str], config: dict | None = None) ->
         name = source.partition(":")[0]
         if name in {"xueqiu", "xueqiu_user"}:
             platform = "xueqiu"
-        elif market is Market.CN and name in {"cls", "jisilu"}:
+        elif market is Market.CN and name in {"cls", "jisilu", "taoguba"}:
             platform = name
         else:
             platform = "chinese_news"
         headers = (("Cookie", cookie),) if cookie else ()
-        result.append(Feed(platform, source, url, _validate, headers, xueqiu=platform == "xueqiu"))
+        timeout = 30.0 if platform == "taoguba" else HTTP_TIMEOUT
+        result.append(Feed(platform, source, url, _validate, headers, xueqiu=platform == "xueqiu", timeout=timeout))
     return tuple(result)

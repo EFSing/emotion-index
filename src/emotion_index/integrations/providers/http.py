@@ -35,6 +35,11 @@ class Feed:
     validate: Callable[[bytes], str | None]
     headers: tuple[tuple[str, str], ...] = ()
     xueqiu: bool = False
+    timeout: float = HTTP_TIMEOUT
+
+    def __post_init__(self) -> None:
+        if type(self.timeout) not in {int, float} or not isfinite(self.timeout) or self.timeout <= 0:
+            raise ValueError("timeout must be finite and positive")
 
     def collect_responses(self, now: Callable[[], datetime]) -> tuple[Response, ...]:
         return (self.collect(now),)
@@ -56,7 +61,7 @@ class Feed:
 
         try:
             try:
-                stream = urlopen(request, timeout=HTTP_TIMEOUT)
+                stream = urlopen(request, timeout=self.timeout)
             except HTTPError as error:
                 stream = error
             with stream:
@@ -118,6 +123,7 @@ class PaginatedFeed(Feed):
     sleeper: Callable[[float], None] = sleep
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         if type(self.max_pages) is not int or self.max_pages < 1:
             raise ValueError("max_pages must be a positive integer")
         if not isfinite(self.delay_seconds) or self.delay_seconds < 0:
