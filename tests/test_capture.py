@@ -296,10 +296,10 @@ class CaptureTests(unittest.TestCase):
         base = "https://rsshub.invalid/prefix"
         env = {"EMOTION_INDEX_RSSHUB_BASE_URL": base + "/"}
         cn_xueqiu = ["/xueqiu/hots", "/xueqiu/today?limit=20"] + [
-            f"/xueqiu/stock_comments/{code}" for code in
+            f"/xueqiu/stock_info/{code}/discuss" for code in
             ("SH000001", "SZ399006", "SH588000", "SH512880", "SH510880", "SH563300")
         ]
-        us_xueqiu = [f"/xueqiu/stock_comments/{code}" for code in ("SPY", "QQQ", "NVDA", "XLF", "XLU", "IWM")]
+        us_xueqiu = [f"/xueqiu/stock_info/{code}/discuss" for code in ("SPY", "QQQ", "NVDA", "XLF", "XLU", "IWM")]
         for market, xueqiu, other in (
             (Market.US, us_xueqiu, {
                 "/wallstreetcn/live/global", "/wallstreetcn/live/us-stock", "/cls/telegraph", "/jin10",
@@ -343,10 +343,10 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(taoguba.headers, (("Cookie", "session=synthetic-taoguba-cookie"),))
         self.assertEqual(taoguba.timeout, 30.0)
 
-    def test_xueqiu_stock_comments_503_keeps_successful_rsshub_routes(self):
+    def test_xueqiu_stock_info_503_keeps_successful_rsshub_routes(self):
         def feed_api(request, timeout):
             url = urlsplit(request.full_url)
-            if url.path == "/xueqiu/stock_comments/SH588000":
+            if url.path == "/xueqiu/stock_info/SH588000/discuss":
                 raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(b"Upstream unavailable"))
             return public_api_stub(request, timeout)
 

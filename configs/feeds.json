@@ -36,12 +36,12 @@
     },
     "rsshub_default_paths": {
       "xueqiu": [
-        "/xueqiu/stock_comments/SPY",
-        "/xueqiu/stock_comments/QQQ",
-        "/xueqiu/stock_comments/NVDA",
-        "/xueqiu/stock_comments/XLF",
-        "/xueqiu/stock_comments/XLU",
-        "/xueqiu/stock_comments/IWM"
+        "/xueqiu/stock_info/SPY/discuss",
+        "/xueqiu/stock_info/QQQ/discuss",
+        "/xueqiu/stock_info/NVDA/discuss",
+        "/xueqiu/stock_info/XLF/discuss",
+        "/xueqiu/stock_info/XLU/discuss",
+        "/xueqiu/stock_info/IWM/discuss"
       ],
       "wallstreetcn": ["/wallstreetcn/live/global", "/wallstreetcn/live/us-stock"],
       "cls": ["/cls/telegraph"],
@@ -58,12 +58,12 @@
       "xueqiu": [
         "/xueqiu/hots",
         "/xueqiu/today?limit=20",
-        "/xueqiu/stock_comments/SH000001",
-        "/xueqiu/stock_comments/SZ399006",
-        "/xueqiu/stock_comments/SH588000",
-        "/xueqiu/stock_comments/SH512880",
-        "/xueqiu/stock_comments/SH510880",
-        "/xueqiu/stock_comments/SH563300"
+        "/xueqiu/stock_info/SH000001/discuss",
+        "/xueqiu/stock_info/SZ399006/discuss",
+        "/xueqiu/stock_info/SH588000/discuss",
+        "/xueqiu/stock_info/SH512880/discuss",
+        "/xueqiu/stock_info/SH510880/discuss",
+        "/xueqiu/stock_info/SH563300/discuss"
       ],
       "cls": ["/cls/telegraph", "/cls/depth/1000", "/cls/hot"],
       "wallstreetcn": ["/wallstreetcn/news/a-stock", "/wallstreetcn/hot"],
