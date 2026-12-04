@@ -76,3 +76,8 @@
 ## 当前所处阶段与待推进事项
 
 - `main` 阶段为 `EXTENDED_CAPTURE_AND_WEEKEND_REPORT_MERGED`。10 组定时模板及安装验证命令见 [VPS 部署手册](../deploy/systemd/README.md)，实际启用状态与下次触发时间以 VPS 的 `systemctl list-timers 'emotion-index-*'` 为准。
+
+## 抖音开放 CLI 与双市场核心情绪样本扩容
+
+- 功能分支新增按市场关键词搜索抖音视频和采集高赞视频的首屏评论。抖音默认关闭，启用时按采集时刻冻结快照，评论快照去除 HTTP 追踪头。日报显示抖音来源和登录失效状态，已配置 Bark 时同步提醒。
+- 抖音占 US 自动权重 10%、CN 自动权重 15%。缺源时按可用样本重算。雪球讨论路由扩至 CN 19 条、US 12 条，StockTwits 扩至 30 个标的，Finnhub 公司新闻扩至 10 个标的。板块代码和关键词补齐光模块、存储芯片、算力、券商资源、红利与高弹性题材。详见 [源配置](../configs/feeds.json)、[权重](../configs/weights.json) 和 [板块关键词](../configs/sector_keywords.json)。

@@ -3,7 +3,8 @@
     "stocktwits": {
       "symbols": [
         "SPY", "QQQ", "DIA", "XLK", "SMH", "NVDA", "AAPL", "MSFT", "XLF", "XLI",
-        "XLE", "JPM", "XLU", "XLP", "SCHD", "TLT", "XLV", "IWM", "ARKK", "TSLA"
+        "XLE", "JPM", "XLU", "XLP", "SCHD", "TLT", "XLV", "IWM", "ARKK", "TSLA",
+        "MU", "WDC", "COHR", "LITE", "ALAB", "CRDO", "AVGO", "AMD", "PLTR", "MSTR"
       ],
       "max_pages": 2,
       "delay_seconds": 0.3
@@ -31,8 +32,23 @@
     },
     "finnhub_news": {
       "category": "general",
-      "symbols": ["NVDA", "MSFT", "JPM", "XOM", "PG", "NEE", "TSLA"],
+      "symbols": ["NVDA", "MSFT", "JPM", "XOM", "PG", "NEE", "TSLA", "MU", "AVGO", "AMD"],
       "lookback_days": 2
+    },
+    "douyin": {
+      "queries": {
+        "broad_us": "美股 纳斯达克",
+        "tech_nvda": "英伟达 美股算力",
+        "tech_optical_memory": "美股 光模块 美光 存储",
+        "theme_tsla": "特斯拉 美股"
+      },
+      "count": 15,
+      "publish_time": 1,
+      "sort_type": 0,
+      "max_pages": 1,
+      "comment_videos_per_query": 2,
+      "comment_page_size": 10,
+      "delay_seconds": 0.5
     },
     "rsshub_default_paths": {
       "xueqiu": [
@@ -41,7 +57,13 @@
         "/xueqiu/stock_info/NVDA/discuss",
         "/xueqiu/stock_info/XLF/discuss",
         "/xueqiu/stock_info/XLU/discuss",
-        "/xueqiu/stock_info/IWM/discuss"
+        "/xueqiu/stock_info/IWM/discuss",
+        "/xueqiu/stock_info/TSLA/discuss",
+        "/xueqiu/stock_info/MU/discuss",
+        "/xueqiu/stock_info/AMD/discuss",
+        "/xueqiu/stock_info/AVGO/discuss",
+        "/xueqiu/stock_info/PLTR/discuss",
+        "/xueqiu/stock_info/MSTR/discuss"
       ],
       "wallstreetcn": ["/wallstreetcn/live/global", "/wallstreetcn/live/us-stock"],
       "cls": ["/cls/telegraph"],
@@ -54,6 +76,24 @@
       "sina_zhibo": {"zhibo_id": 152, "max_pages": 2, "page_size": 50},
       "eastmoney_flash": {"fast_columns": [102, 103], "page_size": 50}
     },
+    "douyin": {
+      "queries": {
+        "broad_ashare": "A股",
+        "tech_optical": "光模块 中际旭创",
+        "tech_memory": "存储芯片 兆易创新",
+        "tech_ai_chip": "算力 半导体",
+        "cyclical_broker": "券商 东方财富",
+        "defensive_dividend": "红利 高股息",
+        "theme_hot": "短线 题材股 连板"
+      },
+      "count": 15,
+      "publish_time": 1,
+      "sort_type": 0,
+      "max_pages": 1,
+      "comment_videos_per_query": 2,
+      "comment_page_size": 10,
+      "delay_seconds": 0.5
+    },
     "rsshub_default_paths": {
       "xueqiu": [
         "/xueqiu/hots",
@@ -63,7 +103,18 @@
         "/xueqiu/stock_info/SH588000/discuss",
         "/xueqiu/stock_info/SH512880/discuss",
         "/xueqiu/stock_info/SH510880/discuss",
-        "/xueqiu/stock_info/SH563300/discuss"
+        "/xueqiu/stock_info/SH563300/discuss",
+        "/xueqiu/stock_info/SZ300308/discuss",
+        "/xueqiu/stock_info/SZ300502/discuss",
+        "/xueqiu/stock_info/SH603986/discuss",
+        "/xueqiu/stock_info/SZ301308/discuss",
+        "/xueqiu/stock_info/SH688256/discuss",
+        "/xueqiu/stock_info/SH688981/discuss",
+        "/xueqiu/stock_info/SZ300059/discuss",
+        "/xueqiu/stock_info/SH601899/discuss",
+        "/xueqiu/stock_info/SH600900/discuss",
+        "/xueqiu/stock_info/SH601088/discuss",
+        "/xueqiu/stock_info/SZ300033/discuss"
       ],
       "cls": ["/cls/telegraph", "/cls/depth/1000", "/cls/hot"],
       "wallstreetcn": ["/wallstreetcn/news/a-stock", "/wallstreetcn/hot"],

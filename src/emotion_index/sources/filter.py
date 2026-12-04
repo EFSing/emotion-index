@@ -69,19 +69,27 @@ def route_market_post(post: SocialPost, sectors: MarketSectors) -> MarketPost:
         if symbol in symbols and sector is not Sector.BROAD_MARKET
     }
     if len(matches) != 1:
-        text = post.text.casefold()
-        matches = set()
-        for keyword, sector in sectors.by_keyword:
-            if keyword.isascii():
-                matched = re.search(rf"(?a:\b{re.escape(keyword)}\b)", text) is not None
-            else:
-                matched = keyword in text
-            if matched:
-                matches.add(sector)
-                if len(matches) > 1:
-                    break
+        matches = _keyword_sectors(post.text.casefold(), sectors.by_keyword)
     sector = matches.pop() if len(matches) == 1 else Sector.BROAD_MARKET
     return MarketPost(post, sectors.market, sector)
+
+
+def _keyword_sectors(text: str, keywords: tuple[tuple[str, Sector], ...]) -> set[Sector]:
+    spans: dict[tuple[int, int], set[Sector]] = {}
+    for keyword, sector in keywords:
+        escaped = re.escape(keyword)
+        pattern = rf"(?a:\b{escaped}\b)" if keyword.isascii() else escaped
+        for match in re.finditer(pattern, text):
+            spans.setdefault(match.span(), set()).add(sector)
+
+    # A phrase such as "AI agents" gives the standalone "AI" at the same location its context.
+    sectors = set()
+    covered_until = 0
+    for start, end in sorted(spans, key=lambda span: (span[0], -span[1])):
+        if end > covered_until:
+            sectors.update(spans[start, end])
+            covered_until = end
+    return sectors
 
 
 def select_market_posts(

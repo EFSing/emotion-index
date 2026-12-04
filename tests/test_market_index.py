@@ -20,6 +20,7 @@ from emotion_index.domain.market import (
 )
 from emotion_index.domain.models import ObservationWindow, SocialPost
 from emotion_index.integrations.frozen_posts import load_market_config
+from emotion_index.integrations.providers.feed_registry import load_feed_registry
 from emotion_index.research.three_track import build_market_snapshot, classify_divergences
 from emotion_index.sentiment.market import aggregate_market_text
 from emotion_index.sources.filter import filter_point_in_time_posts, route_market_post, select_market_posts
@@ -119,6 +120,40 @@ class MarketIndexTests(unittest.TestCase):
                 routed = route_market_post(replace(original.post, text=text), configs[market])
                 self.assertEqual(routed.sector, expected)
 
+    def test_expanded_symbols_and_keywords_route_to_their_explicit_styles(self):
+        groups = (
+            (Market.CN, Sector.TECH_GROWTH, ("300308.SZ", "300502.SZ", "603986.SH", "301308.SZ"),
+             ("中际旭创", "新易盛", "江波龙", "佰维存储", "易中天", "国产算力", "AI算力")),
+            (Market.CN, Sector.CYCLICAL_FINANCE, ("300059.SZ", "601899.SH"), ("东方财富", "紫金矿业", "黄金股")),
+            (Market.CN, Sector.DEFENSIVE_DIVIDEND, ("600900.SH", "601088.SH"), ("长江电力", "中国神华", "高股息")),
+            (Market.CN, Sector.HIGH_BETA_THEME, ("300033.SZ",), ("同花顺", "人形机器人", "AI应用", "连板")),
+            (Market.US, Sector.TECH_GROWTH, ("COHR", "ALAB", "MU", "WDC", "AVGO", "AMD", "AAPL", "MSFT"),
+             ("optical transceivers", "存储芯片", "美光", "NAND", "HBM", "AI")),
+            (Market.US, Sector.CYCLICAL_FINANCE, ("JPM", "XOM"), ("gold miners", "copper", "brokerages")),
+            (Market.US, Sector.DEFENSIVE_DIVIDEND, ("PG", "NEE", "TLT", "XLV"), ("high dividend", "bond yields")),
+            (Market.US, Sector.HIGH_BETA_THEME, ("PLTR", "MSTR", "TSLA"), ("特斯拉", "bitcoin proxy", "ai agents")),
+        )
+        configs = {market: load_market_config(market)[1] for market in Market}
+        for market, expected, symbols, terms in groups:
+            fixture = self.post(market, "douyin", "fixture").post
+            for symbol in symbols:
+                with self.subTest(market=market, symbol=symbol):
+                    self.assertEqual(route_market_post(replace(fixture, tickers=(symbol,)), configs[market]).sector,
+                                     expected)
+            for keyword in terms:
+                with self.subTest(market=market, keyword=keyword):
+                    self.assertEqual(route_market_post(replace(fixture, text=keyword), configs[market]).sector,
+                                     expected)
+        for market, text in ((Market.US, "AI agents and AI chips"), (Market.CN, "AI应用与AI算力")):
+            fixture = replace(self.post(market, "douyin", "fixture").post, text=text)
+            self.assertEqual(route_market_post(fixture, configs[market]).sector, Sector.BROAD_MARKET)
+
+    def test_all_configured_us_equity_sources_have_sector_mappings(self):
+        config = load_feed_registry()["US"]
+        streamed = set(config["stocktwits"]["symbols"]) | set(config["finnhub_news"]["symbols"])
+        streamed.update(route.split("/")[3] for route in config["rsshub_default_paths"]["xueqiu"])
+        self.assertLessEqual(streamed, dict(self.sectors[Market.US].by_symbol).keys())
+
     def test_missing_sources_normalize_and_do_not_invent_text_scores(self):
         primary = self.post(Market.CN, "xueqiu", "a")
         auxiliary = self.post(Market.CN, "jisilu", "b")
@@ -130,7 +165,7 @@ class MarketIndexTests(unittest.TestCase):
         text = self.text_snapshot(Market.CN, (primary, auxiliary), scores).buckets[0]
         self.assertAlmostEqual(dict(text.effective_weights)["xueqiu"], 2 / 3)
         self.assertAlmostEqual(text.text_emotion_index, 100 * 2 / 3)
-        self.assertEqual(set(text.missing_automatic_platforms), {"cls", "chinese_news", "taoguba"})
+        self.assertEqual(set(text.missing_automatic_platforms), {"cls", "chinese_news", "taoguba", "douyin"})
         self.assertEqual(text.flags, (TextFlag.XHS_NOT_PROVIDED,))
 
         unscored = self.text_snapshot(Market.CN, (primary, auxiliary, xhs), scores).buckets[0]
@@ -206,10 +241,10 @@ class MarketIndexTests(unittest.TestCase):
 
     def test_market_weights_and_stocktwits_label_domain(self):
         self.assertEqual(dict(self.weights[Market.US].automatic), {
-            "stocktwits": 0.25, "us_news": 0.25, "bluesky": 0.20, "chinese_news": 0.15, "xueqiu": 0.15,
+            "stocktwits": 0.25, "us_news": 0.20, "bluesky": 0.20, "chinese_news": 0.15, "xueqiu": 0.10, "douyin": 0.10,
         })
         self.assertEqual(dict(self.weights[Market.CN].automatic), {
-            "cls": 0.25, "chinese_news": 0.25, "xueqiu": 0.20, "taoguba": 0.20, "jisilu": 0.10,
+            "cls": 0.20, "chinese_news": 0.20, "xueqiu": 0.20, "taoguba": 0.15, "douyin": 0.15, "jisilu": 0.10,
         })
         self.assertEqual((self.weights[Market.US].xhs_weight, self.weights[Market.CN].xhs_weight), (0.30, 0.40))
         post = self.post(Market.US, "stocktwits", "fixture").post

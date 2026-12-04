@@ -32,6 +32,7 @@ from emotion_index.integrations.frozen_posts import capture_dates, has_session_c
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import BARK_FLAGS, notify_report
 from emotion_index.integrations.providers.cn_flash import EASTMONEY_URL, SINA_URL, WSCN_URL
+from emotion_index.integrations.providers.douyin import DOUYIN_AUTH_REQUIRED
 from emotion_index.integrations.providers.feed_registry import load_feed_registry
 from emotion_index.integrations.providers.http import XUEQIU_UNAUTHORIZED
 from emotion_index.integrations.storage import atomic_publish_bytes
@@ -133,7 +134,7 @@ class DailyReportTests(unittest.TestCase):
             "EMOTION_INDEX_DAILY_LIMIT": "300",
             "EMOTION_INDEX_RCLONE_REMOTE": "workdrive", "EMOTION_INDEX_CN_MARKET_HOLIDAYS": "",
             "EMOTION_INDEX_US_MARKET_HOLIDAYS": "", "EMOTION_INDEX_SMTP_TLS": "starttls",
-            "EMOTION_INDEX_SMTP_PORT": "587",
+            "EMOTION_INDEX_SMTP_PORT": "587", "EMOTION_INDEX_DOUYIN_ENABLED": "0",
         }))
 
     def public_api(self, request, timeout):
@@ -808,7 +809,7 @@ class DailyReportTests(unittest.TestCase):
         for flag in sorted(BARK_FLAGS):
             notify_report("subject", "body", "<html></html>", "fixture.html", (flag,), env=BARK_ENV)
             self.assertEqual(json.loads(self.bark.call_args.args[0].data)["body"], flag)
-        self.assertEqual(self.bark.call_count, 4)
+        self.assertEqual(self.bark.call_count, 5)
         self.smtp.side_effect = OSError("fixture-smtp-password")
         self.bark.reset_mock()
         with self.assertRaisesRegex(OSError, "^日报通知失败：SMTP$"):
@@ -867,14 +868,69 @@ class DailyReportTests(unittest.TestCase):
         html, summary = self.verify_report(*self.cli_report(Market.CN), Market.CN)
         weights = summary["effective_weights"]
         self.assertEqual(set(weights), {"cls", "taoguba"})
-        self.assertAlmostEqual(weights["cls"], 5 / 9)
-        self.assertAlmostEqual(weights["taoguba"], 4 / 9)
-        self.assertEqual(set(summary["missing_automatic_platforms"]), {"chinese_news", "xueqiu", "jisilu"})
+        self.assertAlmostEqual(weights["cls"], 4 / 7)
+        self.assertAlmostEqual(weights["taoguba"], 3 / 7)
+        self.assertEqual(set(summary["missing_automatic_platforms"]), {"chinese_news", "xueqiu", "jisilu", "douyin"})
+        self.assertNotIn(DOUYIN_AUTH_REQUIRED, summary["status_flags"])
         source = summary["audit"]["scoring"]["sources"]["taoguba"]
         self.assertEqual((source["status"], source["parsed_posts"]), ("VERIFIED", 1))
         row, = (row for row in re.findall(r"<tr>.*?</tr>", html) if 'class="plat-name">淘股吧社区' in row)
         self.assertIn("A 股短线与题材散户讨论", row)
-        self.assertIn("<span>44%</span>", row)
+        self.assertIn("<span>43%</span>", row)
+
+    def test_douyin_daily_report_scores_video_and_comment_and_displays_source(self):
+        stamp = int((CN_CAPTURE - timedelta(minutes=5)).timestamp())
+        video_id = "7715348833504382217"
+        video = {"ok": True, "data": {"err_no": 0, "data": {"video_list": [
+            {"item_id": video_id, "title": "中际旭创走势", "create_time": stamp},
+        ]}}}
+        comment = {"ok": True, "data": {"result": {"err_no": 0, "data": {"comments": [
+            {"cid": "7715350241360724771", "text": "光模块板块值得关注", "create_time": stamp},
+        ]}}}}
+
+        def douyin(args, **options):
+            payload = video if args[1] == "search" else comment
+            return subprocess.CompletedProcess(args, 0, json.dumps(payload).encode(), b"")
+
+        env = {"EMOTION_INDEX_RSS_CN_CLS_URL": "https://feeds.invalid/cls",
+               "EMOTION_INDEX_DOUYIN_ENABLED": "1", "EMOTION_INDEX_DOUYIN_BIN": "fixture-douyin"}
+        with (
+            patch("emotion_index.integrations.providers.douyin.subprocess.run", side_effect=douyin),
+            patch("emotion_index.integrations.providers.douyin.sleep"),
+        ):
+            capture_market(Market.CN, self.runtime, clock=lambda: CN_CAPTURE, env=env, scope="social")
+        html, summary = self.verify_report(*self.cli_report(Market.CN), Market.CN)
+        self.assertAlmostEqual(summary["effective_weights"]["douyin"], 3 / 7)
+        self.assertEqual(summary["audit"]["scoring"]["sector_pre_routed_counts"]["TECH_GROWTH"], 2)
+        self.assertIn('class="plat-name">抖音搜索', html)
+        self.assertIn("短视频文案与评论区散户情绪", html)
+        self.assertNotIn(DOUYIN_AUTH_REQUIRED, summary["status_flags"])
+
+    def test_douyin_auth_banner_and_bark_use_latest_eligible_platform_receipts(self):
+        morning = CN_CAPTURE - timedelta(minutes=20)
+        self.capture(Market.CN, morning, append=True, scope="social")
+        directory = self.runtime / "data" / "raw" / "CN" / "_receipts" / DAY.isoformat()
+
+        def single_source_receipt(platform, reason, minute):
+            timestamp = (morning + timedelta(minutes=minute)).isoformat()
+            atomic_publish_bytes(directory / f"fixture-{minute}.json", json.dumps({
+                "schema_version": 1, "market": "CN", "capture_date": DAY.isoformat(),
+                "started_at": timestamp, "finished_at": timestamp,
+                "platforms": [{"platform": platform, "responses": [{"reason": reason}]}],
+            }).encode())
+
+        single_source_receipt("douyin", DOUYIN_AUTH_REQUIRED, 5)
+        single_source_receipt("xueqiu", None, 10)
+        self.capture(Market.CN, CN_CAPTURE, append=True, scope="anchors")
+        single_source_receipt("douyin", None, 30)
+        report = report_market(Market.CN, self.runtime, cutoff_at=CN_CAPTURE + timedelta(minutes=1))
+        self.assertIn(DOUYIN_AUTH_REQUIRED, report.summary["status_flags"])
+        self.assertNotIn(XUEQIU_UNAUTHORIZED, report.summary["status_flags"])
+        self.assertIn("抖音 CLI 登录凭据过期或缺失", report.html)
+        self.assertNotIn("douyin", report.summary["effective_weights"])
+        deliver_report(report, self.runtime, notify=True)
+        self.bark.assert_called_once()
+        self.assertIn(DOUYIN_AUTH_REQUIRED, json.loads(self.bark.call_args.args[0].data)["body"].splitlines())
 
     def test_yahoo_duplicate_same_day_timestamps_keep_latest_bar_and_recovered_xueqiu_clears_alert(self):
         # Yahoo chart API often appends a second intraday/close timestamp for the latest session.

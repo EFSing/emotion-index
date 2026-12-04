@@ -22,6 +22,9 @@ from emotion_index.integrations.providers.apewisdom import feeds as apewisdom_fe
 from emotion_index.integrations.providers.bluesky import feeds as bluesky_feeds
 from emotion_index.integrations.providers.cn_anchor import feeds as cn_anchor_feeds
 from emotion_index.integrations.providers.cn_flash import feeds as cn_flash_feeds
+from emotion_index.integrations.providers.douyin import (
+    DOUYIN_AUTH_REQUIRED, DouyinDisabledFeed, DouyinSearchFeed, feeds as douyin_feeds,
+)
 from emotion_index.integrations.providers.feed_registry import load_feed_registry
 from emotion_index.integrations.providers.finnhub_news import feeds as finnhub_news_feeds
 from emotion_index.integrations.providers.http import XUEQIU_UNAUTHORIZED, Feed, Response
@@ -34,6 +37,7 @@ from emotion_index.integrations.storage import atomic_publish_bytes
 SNAPSHOT_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError)
 REPORT_SESSIONS = frozenset({"close", "weekend"})
 BEIJING = timezone(timedelta(hours=8))
+CaptureFeed = Feed | DouyinDisabledFeed | DouyinSearchFeed
 
 
 class _UsEasternFallback(tzinfo):
@@ -126,6 +130,8 @@ class CaptureReceipt:
     finished_at: datetime
     flags: tuple[str, ...]
     checked_xueqiu: bool
+    checked_douyin: bool = False
+    douyin_flags: tuple[str, ...] = ()
 
 
 def load_capture_receipts(raw_market: Path, market: Market, day: date) -> tuple[CaptureReceipt, ...]:
@@ -150,15 +156,16 @@ def _load_utc_capture_receipts(
             finish = parse_utc_timestamp(document["finished_at"], "finished_at")
             if start.date() != utc_day or start > finish or market_local_date(market, start) != day:
                 continue
-            xueqiu = [source for source in document["platforms"] if source["platform"] == "xueqiu"]
-            flags = tuple(sorted({
-                XUEQIU_UNAUTHORIZED
-                for source in xueqiu
-                for response in source["responses"] if response["reason"] == XUEQIU_UNAUTHORIZED
-            }))
+            platforms = {source["platform"]: source["responses"] for source in document["platforms"]}
+            xueqiu_flags = _auth_flags(platforms.get("xueqiu", []), XUEQIU_UNAUTHORIZED)
+            douyin_flags = _auth_flags(platforms.get("douyin", []), DOUYIN_AUTH_REQUIRED)
         except SNAPSHOT_ERRORS:
             continue
-        yield CaptureReceipt(finish, flags, bool(xueqiu))
+        yield CaptureReceipt(finish, xueqiu_flags, "xueqiu" in platforms, "douyin" in platforms, douyin_flags)
+
+
+def _auth_flags(responses: list[dict], alert: str) -> tuple[str, ...]:
+    return (alert,) if any(response["reason"] == alert for response in responses) else ()
 
 
 def _encode_response(response: Response) -> dict:
@@ -294,13 +301,13 @@ def _deduplicate_xhs_entries(output: Path, market: Market, day: date, entries: l
 
 
 def _capture_platform(
-    platform: str, inputs: list[Feed], market: Market, runtime: Path, output: Path,
+    platform: str, inputs: list[CaptureFeed], market: Market, runtime: Path, output: Path,
     capture_date: str, now: Callable[[], datetime], append: bool,
 ) -> dict:
     relative = Path(platform) / f"{capture_date}.json"
     identity = {"schema_version": 1, "market": market.value, "platform": platform, "capture_date": capture_date}
     summary = {"platform": platform, "snapshot": None, "responses": []}
-    if not append:
+    if not append and not any(isinstance(feed, DouyinDisabledFeed) for feed in inputs):
         try:
             existing = _existing_snapshot(output / relative, identity)
         except SNAPSHOT_ERRORS:
@@ -372,10 +379,11 @@ def capture_market(
             )
         else:
             feeds = (*feeds, *cn_flash_feeds(registry["cn_flash"]))
+        feeds = (*feeds, *douyin_feeds(registry.get("douyin"), config))
     if scope != "social":
         anchors = us_anchor_feeds(config) if market is Market.US else cn_anchor_feeds()
         feeds = (*feeds, *anchors)
-    by_platform: dict[str, list[Feed]] = {}
+    by_platform: dict[str, list[CaptureFeed]] = {}
     for feed in feeds:
         by_platform.setdefault(feed.platform, []).append(feed)
     if scope != "anchors":

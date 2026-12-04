@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from emotion_index.domain.market import DivergenceFlag
+from emotion_index.integrations.providers.douyin import DOUYIN_AUTH_REQUIRED
 from emotion_index.integrations.providers.http import XUEQIU_UNAUTHORIZED
 
 BARK_FLAGS = frozenset({
@@ -20,6 +21,7 @@ BARK_FLAGS = frozenset({
     DivergenceFlag.EXTREME_CAPITULATION_ALERT.value,
     "DEGRADED_LEXICON",
     XUEQIU_UNAUTHORIZED,
+    DOUYIN_AUTH_REQUIRED,
 })
 TIMEOUT = 15
 

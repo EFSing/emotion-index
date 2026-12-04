@@ -19,6 +19,7 @@ from emotion_index.integrations.capture import (
     load_capture_receipts, load_frozen_snapshot, market_local_date,
 )
 from emotion_index.integrations.providers.cn_flash import EASTMONEY_ROWS, SINA_ROWS, WSCN_ROWS
+from emotion_index.integrations.providers.douyin import douyin_rows
 from emotion_index.integrations.providers.http import Response, read_json_rows
 from emotion_index.integrations.providers.xhs_inbox import parse_posts as parse_xhs
 
@@ -287,6 +288,14 @@ def parse_response_posts(
     elif platform == "stocktwits":
         rows = json.loads(response.body)["messages"]
         parse = _stocktwits_post
+    elif platform == "douyin":
+        data = json.loads(response.body)["data"]
+        if response.source.startswith("comment:"):
+            rows = douyin_rows(data.get("result", data)["data"], "comments")
+            parse = _douyin_comment
+        else:
+            rows = douyin_rows(data["data"], "video_list")
+            parse = _douyin_video
     else:
         source = response.source.partition(":")[0]
         if source in JSON_NEWS:
@@ -445,6 +454,27 @@ def _news_id(value: str | int) -> str:
     if type(value) not in {str, int} or not str(value).strip():
         raise ValueError("invalid news ID")
     return str(value).strip()
+
+
+def _douyin_video(row: dict, platform: str, response: Response) -> SocialPost:
+    title = _news_text(row.get("title"))
+    transcript = _news_text(row.get("high_quality_text"))
+    text = f"{title} {transcript}".strip() if transcript and transcript not in title else title
+    stats = row.get("statistics", {})
+    return _post(
+        platform, response, "video:" + _news_id(row["item_id"]), row.get("nickname") or "",
+        _unix_publication(row["create_time"]), text[:500],
+        likes=stats.get("digg_count", 0), replies=stats.get("comment_count", 0), reposts=stats.get("share_count", 0),
+    )
+
+
+def _douyin_comment(row: dict, platform: str, response: Response) -> SocialPost:
+    user = row.get("user") or {}
+    author = user.get("open_uid") or user.get("nickname") or ""
+    return _post(
+        platform, response, "comment:" + _news_id(row["cid"]), author,
+        _unix_publication(row["create_time"]), _news_text(row["text"]), likes=row.get("digg_count", 0),
+    )
 
 
 def _finnhub_post(row: dict, platform: str, response: Response) -> SocialPost:

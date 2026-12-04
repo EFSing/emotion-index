@@ -77,10 +77,10 @@ def _build_summary(
     )
     text = aggregate_market_text(scored.audit, scored.sentiments, scored.weights)
     snapshot = build_market_snapshot(text, observations, anchors, volume_observed=volume_observed)
-    eligible_receipts = [
-        receipt for receipt in receipts if receipt.finished_at <= cutoff_at and receipt.checked_xueqiu
-    ]
-    capture_flags = eligible_receipts[-1].flags if eligible_receipts else ()
+    eligible_receipts = [receipt for receipt in reversed(receipts) if receipt.finished_at <= cutoff_at]
+    xueqiu_flags = next((receipt.flags for receipt in eligible_receipts if receipt.checked_xueqiu), ())
+    douyin_flags = next((receipt.douyin_flags for receipt in eligible_receipts if receipt.checked_douyin), ())
+    capture_flags = (*xueqiu_flags, *douyin_flags)
     audit_json = json.dumps({"scoring": scoring_audit, "anchor": anchor_audit, "apewisdom_heat": heat}, allow_nan=False)
     summary = daily_summary(snapshot, history, audit_json, capture_flags)
     if session == "weekend":
