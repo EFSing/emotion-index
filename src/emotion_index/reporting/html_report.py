@@ -113,51 +113,129 @@ SECTOR_META: dict[str, dict[str, dict[str, str]]] = {
     "CN": {
         "TECH_GROWTH": {
             "scope": "光模块、存储芯片、国产 AI 算力与科创成长",
-            "anchor": "创业板指 (sz399006) + 科创50 (sh000688)",
-            "tickers": "588000.SH / 中际旭创 / 兆易创新 / 寒武纪",
+            "anchor": "创业板指 + 科创50",
+            "tickers": "科创50 ETF / 中际旭创 / 兆易创新 / 寒武纪",
         },
         "CYCLICAL_FINANCE": {
             "scope": "银行、券商、保险、有色资源与工业周期",
-            "anchor": "银行 ETF (sh512800)",
-            "tickers": "512800.SH / 512880.SH / 东方财富 / 紫金矿业",
+            "anchor": "银行 ETF",
+            "tickers": "银行 ETF / 证券 ETF / 东方财富 / 紫金矿业",
         },
         "DEFENSIVE_DIVIDEND": {
             "scope": "高股息红利、水电、煤炭、油气与运营商",
-            "anchor": "红利 ETF (sh510880)",
-            "tickers": "510880.SH / 长江电力 / 中国神华 / 中国移动",
+            "anchor": "红利 ETF",
+            "tickers": "红利 ETF / 长江电力 / 中国神华 / 中国移动",
         },
         "HIGH_BETA_THEME": {
             "scope": "中证2000 小微盘、连板、游资与热门题材",
-            "anchor": "中证2000 ETF (sh563300)",
-            "tickers": "932000.CSI / 563300.SH / 同花顺",
+            "anchor": "中证2000 ETF",
+            "tickers": "中证2000 / 中证2000 ETF / 同花顺",
         },
     },
     "US": {
         "TECH_GROWTH": {
             "scope": "AI 算力、光模块、存储芯片与大型科技成长股",
-            "anchor": "纳指100 ETF (QQQ)",
-            "tickers": "SMH / NVDA / AVGO / MU / COHR",
+            "anchor": "纳指100 ETF",
+            "tickers": "半导体 ETF / 英伟达 / 博通 / 美光 / 高意",
         },
         "CYCLICAL_FINANCE": {
             "scope": "银行、券商、工业周期、能源与有色资源",
-            "anchor": "金融板块 ETF (XLF)",
-            "tickers": "XLF / XLI / JPM / XOM / FCX",
+            "anchor": "金融板块 ETF",
+            "tickers": "金融板块 ETF / 工业板块 ETF / 摩根大通 / 埃克森美孚 / 自由港",
         },
         "DEFENSIVE_DIVIDEND": {
             "scope": "公用事业、必需消费、高股息、医疗与美债",
-            "anchor": "公用事业 ETF (XLU)",
-            "tickers": "XLU / SCHD / TLT / XLV / PG",
+            "anchor": "公用事业 ETF",
+            "tickers": "公用事业 ETF / 红利 ETF / 20年+美债 ETF / 医疗保健 ETF / 宝洁",
         },
         "HIGH_BETA_THEME": {
             "scope": "罗素2000 小盘、加密资产代理股与高贝塔题材",
-            "anchor": "罗素2000 ETF (IWM)",
-            "tickers": "IWM / ARKK / TSLA / PLTR / MSTR",
+            "anchor": "罗素2000 ETF",
+            "tickers": "罗素2000 ETF / ARK创新 ETF / 特斯拉 / Palantir / MicroStrategy",
         },
     },
 }
 BROAD_ANCHOR_DESC = {
-    "CN": "上证指数 (sh000001) + 沪深300 (sh000300) 量比加权涨跌，叠加四大风格相对强弱",
-    "US": "标普500 (SPY) + CNN 恐慌贪婪 + VIX 水平及 5 日变动 + 四大风格相对强弱",
+    "CN": "上证指数 + 沪深300 量比加权涨跌，叠加四大风格相对强弱",
+    "US": "标普500 ETF + CNN 恐慌贪婪指数 + VIX 恐慌指数水平及 5 日变动 + 四大风格相对强弱",
+}
+ANCHOR_SYMBOL_NAMES: dict[str, dict[str, str]] = {
+    "CN": {
+        "sh000001": "上证指数",
+        "sh000300": "沪深300",
+        "sz399006": "创业板指",
+        "sh000688": "科创50",
+        "sh512800": "银行 ETF",
+        "sh510880": "红利 ETF",
+        "sh563300": "中证2000 ETF",
+    },
+    "US": {
+        "cnn_fear_and_greed": "CNN 恐慌贪婪指数",
+        "SPY": "标普500 ETF",
+        "QQQ": "纳指100 ETF",
+        "XLF": "金融板块 ETF",
+        "XLU": "公用事业 ETF",
+        "IWM": "罗素2000 ETF",
+        "^VIX": "VIX 恐慌指数",
+    },
+}
+US_TICKER_NAMES: dict[str, str] = {
+    "SPY": "标普500 ETF",
+    "QQQ": "纳指100 ETF",
+    "DIA": "道琼斯工业平均指数 ETF",
+    "XLK": "科技板块 ETF",
+    "SMH": "半导体 ETF",
+    "SOXX": "安硕半导体 ETF",
+    "NVDA": "英伟达",
+    "AAPL": "苹果",
+    "MSFT": "微软",
+    "AVGO": "博通",
+    "AMD": "超威半导体",
+    "TSM": "台积电",
+    "MU": "美光",
+    "WDC": "西部数据",
+    "STX": "希捷",
+    "SNDK": "闪迪",
+    "COHR": "高意",
+    "LITE": "鲁门特姆",
+    "ALAB": "阿斯特拉实验室",
+    "CRDO": "Credo 科技",
+    "ANET": "Arista 网络",
+    "GOOGL": "谷歌母公司 A 类股",
+    "GOOG": "谷歌母公司 C 类股",
+    "META": "脸书母公司",
+    "AMZN": "亚马逊",
+    "NFLX": "奈飞",
+    "XLF": "金融板块 ETF",
+    "XLI": "工业板块 ETF",
+    "XLE": "能源板块 ETF",
+    "JPM": "摩根大通",
+    "GS": "高盛",
+    "BAC": "美国银行",
+    "XOM": "埃克森美孚",
+    "CVX": "雪佛龙",
+    "CAT": "卡特彼勒",
+    "FCX": "自由港",
+    "XLU": "公用事业 ETF",
+    "XLP": "必需消费 ETF",
+    "SCHD": "红利 ETF",
+    "TLT": "20年+美债 ETF",
+    "XLV": "医疗保健 ETF",
+    "PG": "宝洁",
+    "NEE": "新纪元能源",
+    "KO": "可口可乐",
+    "JNJ": "强生",
+    "BRK.B": "伯克希尔·哈撒韦 B 类股",
+    "IWM": "罗素2000 ETF",
+    "ARKK": "ARK创新 ETF",
+    "TSLA": "特斯拉",
+    "PLTR": "帕兰提尔",
+    "MSTR": "微策略",
+    "COIN": "Coinbase 交易所",
+    "HOOD": "罗宾汉证券",
+    "SOXL": "三倍做多半导体 ETF",
+    "RKLB": "火箭实验室",
+    "SMCI": "超微电脑",
 }
 PLATFORM_META: dict[str, tuple[str, str]] = {
     "chinese_news": ("中文财经快讯", "华尔街见闻 / 新浪 / 东财 7×24"),
@@ -598,6 +676,28 @@ def _trend_svg(
     )
 
 
+def _anchor_display_name(market_code: str, symbol: str) -> str:
+    return html.escape(ANCHOR_SYMBOL_NAMES.get(market_code, {}).get(symbol, symbol))
+
+
+def _render_ticker_chip(item: dict) -> str:
+    ticker = str(item.get("ticker", ""))
+    name = US_TICKER_NAMES.get(ticker.upper())
+    if name is None:
+        upstream_name = item.get("name")
+        if isinstance(upstream_name, str):
+            upstream_name = upstream_name.strip()
+            if upstream_name and upstream_name.casefold() != ticker.casefold():
+                name = upstream_name
+
+    ticker_code = f"${html.escape(ticker)}"
+    label = f"<b>{ticker_code}</b>"
+    if name is not None:
+        label = f'<b>{html.escape(name)}</b> <span class="ticker-code">{ticker_code}</span>'
+    mentions = html.escape(str(item.get("mentions", 0)))
+    return f'<span class="ticker-chip">{label} <em>{mentions} 提及</em></span>'
+
+
 def _render_sources_section(summary: dict, market_code: str) -> str:
     audit = summary.get("audit") or {}
     scoring = audit.get("scoring") or {}
@@ -649,11 +749,7 @@ def _render_sources_section(summary: dict, market_code: str) -> str:
     apewisdom_html = ""
     if market_code == "US" and apewisdom.get("ticker_count"):
         tickers = apewisdom.get("tickers") or []
-        chips = "".join(
-            f'<span class="ticker-chip"><b>${html.escape(str(item.get("ticker", "")))}</b>'
-            f' <em>{item.get("mentions", 0)} 提及</em></span>'
-            for item in tickers[:10]
-        )
+        chips = "".join(_render_ticker_chip(item) for item in tickers[:10])
         apewisdom_html = (
             '<div class="heat-box">'
             '<div class="heat-title">Reddit 散户热度榜（ApeWisdom 独立参考，不计入文本极性权重）</div>'
@@ -661,12 +757,12 @@ def _render_sources_section(summary: dict, market_code: str) -> str:
         )
 
     anchor_obs = (audit.get("anchor") or {}).get("eligible_observations") or []
-    anchor_list = "、".join(html.escape(str(sym)) for sym in anchor_obs) if anchor_obs else "暂无"
+    anchor_list = "、".join(_anchor_display_name(market_code, str(sym)) for sym in anchor_obs) or "暂无"
     if summary.get("session") == "weekend":
         anchor_footnote = "客观盘面锚：周末休市不采集"
         batch_label = "社交采集批次数"
     else:
-        anchor_footnote = f"客观盘面锚已校验标的（{len(anchor_obs)} 个）：<code>{anchor_list}</code>"
+        anchor_footnote = f"客观盘面锚已校验标的（{len(anchor_obs)} 个）：{anchor_list}"
         batch_label = "盘中批次数"
 
     return (
@@ -692,7 +788,7 @@ def _render_methodology_details(market_code: str) -> str:
         f'<strong>{html.escape(SECTOR_NAMES[code])}（<code>{code}</code>）</strong>'
         f'<span>覆盖领域：{html.escape(meta[code]["scope"])}；</span>'
         f'<span>盘面锚：{html.escape(meta[code]["anchor"])}；</span>'
-        f'<span>代表路由代码：<code>{html.escape(meta[code]["tickers"])}</code>。</span>'
+        f'<span>代表路由标的：{html.escape(meta[code]["tickers"])}。</span>'
         f'</div>'
         for code in SECTOR_ORDER
     )
@@ -700,8 +796,9 @@ def _render_methodology_details(market_code: str) -> str:
         "A 股先计算各指数/ETF 当日涨跌幅，再乘以「当日成交量 / 近 20 日均量」（截断在 0.5–1.5 倍）放大放量信号；"
         "板块锚取「绝对涨跌」与「相对上证/沪深300 超额收益」的均值，按 50 + 1000 × 变动映射并截断至 0–100。"
         if market_code == "CN"
-        else "美股大盘锚综合标普500 (SPY) 涨跌、CNN Fear &amp; Greed 指数、VIX 水平与 5 日变化以及四大风格相对强弱；"
-             "板块锚取对应代表 ETF（QQQ / XLF / XLU / IWM）的绝对涨跌与相对 SPY 超额强弱均值映射至 0–100。"
+        else "美股大盘锚综合标普500 ETF 涨跌、CNN 恐慌贪婪指数、VIX 恐慌指数水平与 5 日变化以及四大风格相对强弱；"
+             "板块锚取对应代表 ETF（纳指100 ETF / 金融板块 ETF / 公用事业 ETF / 罗素2000 ETF）"
+             "的绝对涨跌与相对标普500 ETF 超额强弱均值映射至 0–100。"
     )
     return (
         '<section class="card method-card">'
@@ -1361,9 +1458,9 @@ def render_daily_html(summary_json: str) -> str:
       border: 1px solid #fcd34d;
       color: #78350f;
     }}
+    .ticker-code {{ color: #92400e; font-size: 11px; }}
     .ticker-chip em {{ font-style: normal; color: #b45309; margin-left: 3px; }}
     .footnote {{ margin: 12px 0 0; font-size: 12px; color: var(--subtle); }}
-    .footnote code {{ background: #f1f5f9; padding: 1px 6px; border-radius: 4px; color: #334155; }}
     .method-card {{ padding: 0; overflow: hidden; }}
     .method-card details summary {{
       list-style: none;

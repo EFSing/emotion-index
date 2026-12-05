@@ -829,24 +829,95 @@ class DailyReportTests(unittest.TestCase):
     def test_daily_html_explains_sectors_sources_and_warmup_for_both_markets(self):
         self.capture(Market.US, US_CAPTURE)
         self.capture(Market.CN, CN_CAPTURE)
-        us_html, _ = self.verify_report(*self.cli_report(Market.US), Market.US)
-        cn_html, _ = self.verify_report(*self.cli_report(Market.CN), Market.CN)
+        us_html, us_summary = self.verify_report(*self.cli_report(Market.US), Market.US)
+        cn_html, cn_summary = self.verify_report(*self.cli_report(Market.CN), Market.CN)
+        us_body = us_html.split('<script id="emotion-index-audit"', 1)[0]
+        cn_body = cn_html.split('<script id="emotion-index-audit"', 1)[0]
 
-        for rendered in (us_html, cn_html):
+        for rendered in (us_body, cn_body):
             self.assertIn("今日核心解读", rendered)
             self.assertIn("四大风格板块温度与划分说明", rendered)
             self.assertIn("数据来源与采集透明度", rendered)
             self.assertIn("方法论与指标口径手册", rendered)
             self.assertIn("声量基线冷启动预热中", rendered)
             self.assertIn("北京时间", rendered)
+            self.assertEqual(rendered.count("代表路由标的："), 4)
+            self.assertNotIn("代表路由代码", rendered)
 
-        self.assertIn("创业板指 (sz399006) + 科创50 (sh000688)", cn_html)
-        self.assertIn("红利 ETF (sh510880)", cn_html)
-        self.assertIn("中证2000 ETF (sh563300)", cn_html)
-        self.assertIn("纳指100 ETF (QQQ)", us_html)
-        self.assertIn("罗素2000 ETF (IWM)", us_html)
-        self.assertIn("Reddit 散户热度榜", us_html)
-        self.assertIn("$QQQ", us_html)
+        cn_anchors = ["sh000001", "sh000300", "sh000688", "sh510880", "sh512800", "sh563300", "sz399006"]
+        self.assertEqual(cn_summary["audit"]["anchor"]["eligible_observations"], cn_anchors)
+        self.assertIn("创业板指 + 科创50", cn_body)
+        self.assertIn("上证指数 + 沪深300 量比加权涨跌", cn_body)
+        self.assertIn("科创50 ETF / 中际旭创", cn_body)
+        self.assertIn("银行 ETF / 证券 ETF", cn_body)
+        self.assertIn("红利 ETF / 长江电力", cn_body)
+        self.assertIn("中证2000 / 中证2000 ETF", cn_body)
+        self.assertIn(
+            "客观盘面锚已校验标的（7 个）：上证指数、沪深300、科创50、红利 ETF、银行 ETF、中证2000 ETF、创业板指",
+            cn_body,
+        )
+        for code in (*cn_anchors, "588000.SH", "512800.SH", "512880.SH", "510880.SH", "932000.CSI", "563300.SH"):
+            self.assertNotIn(code, cn_body)
+
+        us_anchors = ["cnn_fear_and_greed", "IWM", "QQQ", "SPY", "XLF", "XLU", "^VIX"]
+        self.assertEqual(us_summary["audit"]["anchor"]["eligible_observations"], us_anchors)
+        self.assertIn("标普500 ETF + CNN 恐慌贪婪指数 + VIX 恐慌指数水平及 5 日变动", us_body)
+        self.assertIn("半导体 ETF / 英伟达", us_body)
+        self.assertIn("罗素2000 ETF / ARK创新 ETF / 特斯拉", us_body)
+        self.assertIn(
+            "客观盘面锚已校验标的（7 个）：CNN 恐慌贪婪指数、罗素2000 ETF、纳指100 ETF、标普500 ETF、"
+            "金融板块 ETF、公用事业 ETF、VIX 恐慌指数",
+            us_body,
+        )
+        self.assertIn("板块锚取对应代表 ETF（纳指100 ETF / 金融板块 ETF / 公用事业 ETF / 罗素2000 ETF）", us_body)
+        self.assertIn("Reddit 散户热度榜", us_body)
+        qqq_chip = '<b>纳指100 ETF</b> <span class="ticker-code">$QQQ</span> <em>14 提及</em>'
+        self.assertEqual(us_body.count(qqq_chip), 1)
+        self.assertNotIn("CNN Fear", us_body)
+        self.assertNotRegex(
+            us_body.replace(qqq_chip, "", 1),
+            r"\b(?:cnn_fear_and_greed|SPY|QQQ|XLF|XLU|IWM|SMH|NVDA|AVGO|MU|COHR|XLI|JPM|XOM|FCX|"
+            r"SCHD|TLT|XLV|PG|ARKK|TSLA|PLTR|MSTR)\b|\^VIX",
+        )
+
+    def test_us_daily_html_uses_ticker_name_fallbacks_and_escapes_heat_text(self):
+        self.capture(Market.US, US_CAPTURE)
+        summary = report_market(Market.US, self.runtime).summary
+        tickers = [
+            {"ticker": "QQQ", "name": "Invesco QQQ Trust", "mentions": 14},
+            {"ticker": "GME", "name": "GameStop", "mentions": 9},
+            {"ticker": "XYZ", "mentions": 4},
+            {"ticker": "ABC", "name": " abc ", "mentions": 2},
+            {"ticker": "X<Y", "name": "Alpha & <Beta>", "mentions": "1<2"},
+        ]
+        summary["audit"]["apewisdom_heat"] = {"ticker_count": len(tickers), "tickers": tickers}
+        rendered = render_daily_html(json.dumps(summary))
+        body, payload = rendered.split('<script id="emotion-index-audit" type="application/json">', 1)
+        self.assertIn('<b>纳指100 ETF</b> <span class="ticker-code">$QQQ</span> <em>14 提及</em>', body)
+        self.assertNotIn("Invesco QQQ Trust", body)
+        self.assertIn('<b>GameStop</b> <span class="ticker-code">$GME</span> <em>9 提及</em>', body)
+        self.assertIn("<b>$XYZ</b> <em>4 提及</em>", body)
+        self.assertIn("<b>$ABC</b> <em>2 提及</em>", body)
+        self.assertIn(
+            '<b>Alpha &amp; &lt;Beta&gt;</b> <span class="ticker-code">$X&lt;Y</span> <em>1&lt;2 提及</em>',
+            body,
+        )
+        self.assertEqual(json.loads(payload.split("</script>", 1)[0]), summary)
+
+    def test_daily_html_escapes_unknown_anchors_and_handles_empty_observations(self):
+        self.capture(Market.CN, CN_CAPTURE)
+        summary = report_market(Market.CN, self.runtime).summary
+        cases = (
+            (["sh000001", '未知<&">'], "（2 个）：上证指数、未知&lt;&amp;&quot;&gt;"),
+            ([], "（0 个）：暂无"),
+        )
+        for symbols, expected in cases:
+            with self.subTest(symbols=symbols):
+                summary["audit"]["anchor"]["eligible_observations"] = symbols
+                rendered = render_daily_html(json.dumps(summary))
+                body, payload = rendered.split('<script id="emotion-index-audit" type="application/json">', 1)
+                self.assertIn(f'<p class="footnote">客观盘面锚已校验标的{expected}</p>', body)
+                self.assertEqual(json.loads(payload.split("</script>", 1)[0]), summary)
 
     def test_cn_daily_report_weights_and_displays_taoguba_with_missing_sources(self):
         def community_rss(request, timeout):
