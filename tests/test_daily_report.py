@@ -1152,7 +1152,7 @@ class SystemdTemplateTests(unittest.TestCase):
                 prefix = ("ExecStart=/usr/bin/flock /opt/emotion-index/.runtime/tmp/scheduled.lock "
                           "/opt/emotion-index/.venv/bin/emotion-index ")
                 expected = [
-                    f"{prefix}report {opts} --notify --sync --prune-raw" if action == "report"
+                    f"{prefix}report {opts} --notify --sync --prune-raw --publish-site" if action == "report"
                     else f"{prefix}capture {opts} --append --scope {action}"
                     for action in actions.split()
                 ]

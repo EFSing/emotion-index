@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from emotion_index.app.scoring import collect_market_scores
+from emotion_index.app.site_publish import publish_site
 from emotion_index.domain.ledger import LedgerEntry
 from emotion_index.domain.market import Market, Sector, VolumeFlag
 from emotion_index.domain.models import parse_utc_timestamp
@@ -152,7 +153,7 @@ def report_market(
 
 def deliver_report(
     report: DailyReport, runtime: Path = Path(".runtime"), *, notify: bool = False,
-    sync: bool = False, dry_run: bool = False, prune_raw: bool = False,
+    sync: bool = False, dry_run: bool = False, prune_raw: bool = False, publish_site_flag: bool = False,
 ) -> None:
     summary = report.summary
     failures = []
@@ -182,5 +183,10 @@ def deliver_report(
                 prune_raw_snapshots(runtime, today=utc_now().date())
         except (OSError, ValueError) as error:
             failures.append(str(error))
+    if publish_site_flag:
+        try:
+            publish_site(runtime, push=True, dry_run=dry_run, skip_if_unconfigured=True)
+        except (OSError, ValueError) as error:
+            failures.append(f"站点发布失败：{error}")
     if failures:
         raise OSError("；".join(failures))

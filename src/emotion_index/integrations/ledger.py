@@ -67,6 +67,10 @@ class EmotionLedger:
         history = (row for row in rows.values() if row.trading_date < before and row.cutoff_at <= cutoff_at)
         return tuple(sorted(history, key=lambda row: row.trading_date))
 
+    def read_entries(self) -> tuple[LedgerEntry, ...]:
+        """Read the full ledger without creating files. Writers replace it atomically."""
+        return tuple(sorted(self._read().values(), key=lambda row: row.trading_date))
+
     def upsert(self, entry: LedgerEntry) -> None:
         if entry.market is not self.market:
             raise ValueError("ledger entry belongs to another market")

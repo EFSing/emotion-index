@@ -11,6 +11,7 @@ from emotion_index.app.backfill import backfill_history
 from emotion_index.app.daily_report import deliver_report, report_market
 from emotion_index.app.research_export import export_research
 from emotion_index.app.scoring import score_market
+from emotion_index.app.site_publish import publish_site
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import parse_utc_timestamp
 from emotion_index.integrations.capture import capture_market, scheduled_session_date
@@ -88,8 +89,18 @@ def main(argv: list[str] | None = None) -> int:
                                help="Report only the current exchange date for the selected session")
     report_parser.add_argument("--notify", action="store_true", help="Use the configured SMTP and Bark channels")
     report_parser.add_argument("--sync", action="store_true", help="Archive runtime data with rclone copy")
-    report_parser.add_argument("--dry-run", action="store_true", help="Preview rclone transfers and skip notifications")
+    report_parser.add_argument("--publish-site", action="store_true", help="Build the dashboard and push if Pages is configured")
+    report_parser.add_argument("--dry-run", action="store_true", help="Preview transfers and skip notifications")
     report_parser.add_argument("--prune-raw", action="store_true", help="Keep 60 days of raw data after successful sync")
+
+    site_parser = subparsers.add_parser("publish-site", help="Build a public dual-market dashboard from frozen reports")
+    site_parser.add_argument("--output", type=Path, help="Dashboard HTML output path")
+    site_parser.add_argument("--summary-output", type=Path, help="Public dashboard JSON output path")
+    site_parser.add_argument("--max-days", type=int, default=180, help="Maximum trading days per market in the dashboard")
+    site_parser.add_argument("--push", action="store_true", help="Push to the configured GitHub Pages remote")
+    site_parser.add_argument("--dry-run", action="store_true", help="Verify an isolated Git root commit without pushing")
+    site_parser.add_argument("--remote-url", help="Override EMOTION_INDEX_PAGES_REMOTE_URL")
+    site_parser.add_argument("--branch", help="Override EMOTION_INDEX_PAGES_BRANCH (defaults to gh-pages)")
 
     export_parser = subparsers.add_parser("export", help="Export verified live research data without scoring")
     export_parser.add_argument("--market", choices=[market.value for market in Market], required=True)
@@ -134,8 +145,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=True, allow_nan=False))
         return 0
     if args.command == "report":
-        if (args.dry_run or args.prune_raw) and not args.sync:
-            report_parser.error("--dry-run and --prune-raw require --sync")
+        if args.prune_raw and not args.sync:
+            report_parser.error("--prune-raw requires --sync")
+        if args.dry_run and not (args.sync or args.publish_site):
+            report_parser.error("--dry-run requires --sync or --publish-site")
         if args.current_session and args.capture_date is not None:
             report_parser.error("--current-session and --capture-date are mutually exclusive")
         market = Market(args.market)
@@ -149,9 +162,27 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(report.html_path)
             print(report.summary_path)
-            deliver_report(report, notify=args.notify, sync=args.sync, dry_run=args.dry_run, prune_raw=args.prune_raw)
+            deliver_report(
+                report, notify=args.notify, sync=args.sync, dry_run=args.dry_run, prune_raw=args.prune_raw,
+                publish_site_flag=args.publish_site,
+            )
         except (OSError, ValueError) as error:
             report_parser.exit(2, f"{report_parser.prog}: {error}\n")
+        return 0
+    if args.command == "publish-site":
+        try:
+            result = publish_site(
+                output=args.output, summary_output=args.summary_output, max_days=args.max_days,
+                push=args.push, dry_run=args.dry_run, remote_url=args.remote_url, branch=args.branch,
+            )
+        except (OSError, ValueError) as error:
+            site_parser.exit(2, f"{site_parser.prog}: {error}\n")
+        print(result.html_path)
+        print(result.summary_path)
+        if result.invalid_summary_count:
+            print(f"Invalid daily summaries skipped: {result.invalid_summary_count}")
+        if result.publication is not None:
+            print(f"{result.publication.branch}: {result.publication.commit}")
         return 0
     if args.command in {"export", "backfill"}:
         try:

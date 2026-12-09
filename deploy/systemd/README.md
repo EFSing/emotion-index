@@ -43,6 +43,10 @@
 | `EMOTION_INDEX_BARK_KEY`、`EMOTION_INDEX_BARK_URL` | Bark 设备密钥及可选 HTTPS 服务地址，默认 `https://api.day.app`。留空设备密钥可关闭 Bark |
 | `EMOTION_INDEX_RCLONE_REMOTE` | rclone 远端名，默认 `gdrive` |
 | `RCLONE_CONFIG` | rclone 配置文件路径。Google Drive 使用 OAuth 时设为 `/var/lib/emotion-index/rclone/rclone.conf`，供服务读取并回写刷新的 Token |
+| `EMOTION_INDEX_RCLONE_LOCK_FILE` | 可选，共享 rclone 独占锁路径。默认使用 `RCLONE_CONFIG` 同目录下的 `rclone.lock`。未设置配置文件时使用 `.runtime/tmp/rclone.lock` |
+| `EMOTION_INDEX_PAGES_REMOTE_URL` | Pages 仓库 SSH 或 HTTPS 地址。留空时，定时报告只生成本地看板 |
+| `EMOTION_INDEX_PAGES_BRANCH` | Pages 发布分支，默认 `gh-pages` |
+| `EMOTION_INDEX_PAGES_SSH_COMMAND` | 可选，给 Pages 推送指定 SSH 命令，例如使用专用 deploy key。服务账号须能读取密钥并校验远端主机 |
 
 Google Drive 使用 OAuth 时，把已授权的 `rclone.conf` 安装到专用状态目录。rclone 会在同一目录创建临时文件，再原子替换配置，因此服务账号需要目录写入权限。`/etc/emotion-index/` 继续由 root 管理。
 
@@ -52,7 +56,7 @@ sudo install -d -o emotion-index -g emotion-index -m 0700 /var/lib/emotion-index
 sudo install -o emotion-index -g emotion-index -m 0600 /path/to/authorized/rclone.conf /var/lib/emotion-index/rclone/rclone.conf
 ```
 
-在环境文件设置 `RCLONE_CONFIG=/var/lib/emotion-index/rclone/rclone.conf`。从 `RCLONE_CONFIG_GDRIVE_TOKEN` 迁移时，配置好文件后移除该环境变量，使 rclone 从文件读取并持久化 OAuth Token。迁移已有 VPS 时，在计划任务空闲时执行，并使用同一把 `scheduled.lock` 防止同步期间更换配置。
+在环境文件设置 `RCLONE_CONFIG=/var/lib/emotion-index/rclone/rclone.conf`。从 `RCLONE_CONFIG_GDRIVE_TOKEN` 迁移时，配置好文件后移除该环境变量，使 rclone 从文件读取并持久化 OAuth Token。迁移已有 VPS 时，在计划任务空闲时执行，并使用同一把 `scheduled.lock` 防止同步期间更换配置。若 `market-fragility-cn` 也使用该配置文件，两个项目默认使用同一把 `/var/lib/emotion-index/rclone/rclone.lock`。若覆盖锁路径，请将 `EMOTION_INDEX_RCLONE_LOCK_FILE` 与 `MFCN_RCLONE_LOCK_FILE` 设为同一路径，并确保两个服务账号都有相应的写权限。
 
 升级已有 VPS 时，先停止待更新的现有 `.timer`，并等待已经启动的采集或出报服务结束。对运行中的定时器更改 `OnCalendar` 并直接重载时，systemd 可能立即触发新日历中已经过去的时刻，即使配置了 `Persistent=false`。
 
@@ -73,6 +77,14 @@ systemctl list-timers 'emotion-index-*'
 查看运行日志可用 `journalctl -u emotion-index-cn-report -u emotion-index-us-daily`。当前会话采集缺失时，计划出报会报错并保留已有报告。手工补报使用 `emotion-index report --market CN --capture-date YYYY-MM-DD`，补报周日时加 `--session weekend`。对接交付前，可带上 `--sync --dry-run` 查看归档计划。该模式仍生成本地报告，并跳过通知、远端写入和本地清理。
 
 如果 VPS 将 RSSHub 部署为 `StopWhenUnneeded=yes` 的按需服务，最后一个采集任务结束后，RSSHub 应回到 `inactive (dead)` 且 `Result=success`。当前 VPS 通过 `30-graceful-stop.conf` 让容器内的 Node 直接接收 `SIGTERM`，由 `/usr/local/libexec/emotion-index-rsshub-entrypoint.mjs` 关闭 HTTP 服务后退出。升级固定镜像时，复验 `/healthz`、实际 RSS 路由和容器退出码 `0`。
+
+## 双市场看板
+
+四个出报服务都启用 `report --publish-site`。每次出报后更新 `.runtime/artifacts/site/index.html` 和同目录的 `dashboard-summary.json`。两个文件只含公开汇总指标。配置远端后，服务用当次看板的单个根提交覆盖 Pages 分支。请使用专用发布分支，并在 GitHub Pages 中选择从该分支根目录部署。推送失败时，日报仍执行已请求的通知和归档，随后报告交付错误。
+
+部署前可用 `emotion-index publish-site --dry-run` 生成本地产物并验证孤立根提交。需手工发布时运行 `emotion-index publish-site --push`。
+
+停发邮件时，将 `EMOTION_INDEX_SMTP_HOST` 留空并保留服务命令里的 `--notify`。继续配置 `EMOTION_INDEX_BARK_KEY` 即可保留 Bark 告警。
 
 ## 日报契约与归档
 
