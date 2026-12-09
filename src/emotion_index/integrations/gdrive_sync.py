@@ -10,6 +10,7 @@ from pathlib import Path
 
 from emotion_index.domain.market import Market
 from emotion_index.integrations.capture import is_batch_filename
+from emotion_index.integrations.file_lock import file_lock
 
 SYNC_DIRECTORIES = (
     ("data/raw", "raw"),
@@ -26,6 +27,11 @@ def sync_to_gdrive(
     name = remote if remote is not None else os.environ.get("EMOTION_INDEX_RCLONE_REMOTE", "gdrive")
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_. -]*", name):
         raise ValueError("EMOTION_INDEX_RCLONE_REMOTE must be an rclone remote name without a path")
+    explicit_lock = os.environ.get("EMOTION_INDEX_RCLONE_LOCK_FILE")
+    config = os.environ.get("RCLONE_CONFIG")
+    lock = Path(explicit_lock) if explicit_lock else (
+        Path(config).parent / "rclone.lock" if config else runtime / "tmp" / "rclone.lock"
+    )
     failures = []
     for local, destination in SYNC_DIRECTORIES:
         source = runtime / local
@@ -37,7 +43,8 @@ def sync_to_gdrive(
         if dry_run:
             command.append("--dry-run")
         try:
-            subprocess.run(command, check=True, timeout=1800)
+            with file_lock(lock):
+                subprocess.run(command, check=True, timeout=1800)
         except (OSError, subprocess.SubprocessError):
             failures.append(destination)
     if failures:

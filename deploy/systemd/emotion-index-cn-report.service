@@ -13,4 +13,4 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 UMask=0077
 TimeoutStartSec=45min
 ExecStart=/usr/bin/flock /opt/emotion-index/.runtime/tmp/scheduled.lock /opt/emotion-index/.venv/bin/emotion-index capture --market CN --current-session --append --scope social
-ExecStart=/usr/bin/flock /opt/emotion-index/.runtime/tmp/scheduled.lock /opt/emotion-index/.venv/bin/emotion-index report --market CN --current-session --notify --sync --prune-raw
+ExecStart=/usr/bin/flock /opt/emotion-index/.runtime/tmp/scheduled.lock /opt/emotion-index/.venv/bin/emotion-index report --market CN --current-session --notify --sync --prune-raw --publish-site
