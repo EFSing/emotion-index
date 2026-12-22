@@ -509,7 +509,16 @@ class SiteHtmlRenderTests(unittest.TestCase):
         return ids
 
     def test_renders_bilingual_structure_four_tabs_charts_explainers_and_passes_gate(self):
-        us_close = {**summary("US", CLOSE, score=62), "scoring_mode": "DEEPSEEK"}
+        us_close = {
+            **summary("US", CLOSE, score=62),
+            "scoring_mode": "DEEPSEEK",
+            "platform_calibrations": {
+                "bluesky": {
+                    "status": "CALIBRATED", "window_days": 12, "offset_polarity": 0.16,
+                    "offset_points": 8.0, "raw_polarity": 0.26, "calibrated_polarity": 0.10,
+                },
+            },
+        }
         us_weekend = {**summary("US", WEEKEND, session="weekend", score=71), "scoring_mode": "DEEPSEEK"}
         cn_close = {
             **summary("CN", CLOSE, score=48),
@@ -526,6 +535,9 @@ class SiteHtmlRenderTests(unittest.TestCase):
         public = build_public_site_summary(model)
         approved_html, _ = validate_site_bundle(html, public)
         rendered = approved_html.decode("utf-8")
+        self.assertEqual(
+            model["markets"]["US"]["latest_close"]["platform_calibrations"]["bluesky"]["offset_points"], 8.0,
+        )
 
         ids = self._collect_ids(rendered)
         self.assertEqual(len(ids), len(set(ids)), f"Duplicate DOM IDs found: {ids}")

@@ -37,6 +37,7 @@ from emotion_index.integrations.providers.feed_registry import load_feed_registr
 from emotion_index.integrations.providers.http import XUEQIU_UNAUTHORIZED
 from emotion_index.integrations.storage import atomic_publish_bytes
 from emotion_index.reporting.html_report import render_daily_html
+from emotion_index.sentiment.market import polarity_to_index
 from emotion_index.research.market_anchor import build_market_anchors
 
 DAY = date(2026, 11, 23)
@@ -97,11 +98,12 @@ def deepseek_reply(request, timeout):
     return json_response({"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
 
 
-def ledger_row(market, day, count_, cutoff=None):
+def ledger_row(market, day, count_, cutoff=None, source_polarities=()):
     return LedgerEntry(
         market, day, cutoff or datetime.combine(day, time(23), timezone.utc),
         tuple((sector, count_ if sector is Sector.BROAD_MARKET else 0) for sector in Sector),
         text_emotion_index=52, volume_zscore_20d=0.35, anchor_score=50, composite_score=51,
+        source_polarities=source_polarities,
     )
 
 
@@ -340,7 +342,10 @@ class DailyReportTests(unittest.TestCase):
         cn_receipt = self.capture(Market.CN, CN_CAPTURE)
         us_ledger = EmotionLedger(Market.US, self.runtime)
         for index, day in enumerate(prior_sessions(25)):
-            us_ledger.upsert(ledger_row(Market.US, day, 1 + index % 2))
+            us_ledger.upsert(ledger_row(
+                Market.US, day, 1 + index % 2,
+                source_polarities=(("bluesky", 0.1), ("stocktwits", 0.1)),
+            ))
         # The more recent session's replacement is unavailable at the report cutoff.
         previous_day = prior_sessions(1)[0]
         us_ledger.upsert(ledger_row(Market.US, previous_day, 999, NOW))
@@ -360,7 +365,12 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(us["audit"]["apewisdom_heat"]["ticker_count"], 1)
         self.assertEqual(us["audit"]["apewisdom_heat"]["tickers"][0]["ticker"], "QQQ")
         self.assertNotIn("apewisdom", us["audit"]["scoring"]["sources"])
-        self.assertEqual(us["text_emotion_index"], 95)
+        expected_us_text = polarity_to_index(0.9)
+        self.assertAlmostEqual(us["text_emotion_index"], expected_us_text)
+        self.assertEqual(us["platform_calibrations"]["bluesky"]["status"], "CALIBRATED")
+        self.assertEqual(us["platform_calibrations"]["bluesky"]["window_days"], 20)
+        self.assertAlmostEqual(us["platform_calibrations"]["bluesky"]["offset_points"], 0.0)
+        self.assertAlmostEqual(us["source_polarities"]["bluesky"], 0.9)
         self.assertLess(us["market_anchor"]["anchor_score"], 45)
         self.assertEqual(us["volume_baseline_days"], 20)
         self.assertGreater(us["volume_zscore_20d"], 1.5)
@@ -368,10 +378,10 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(us["history"][0]["trading_date"], prior_sessions(21)[0].isoformat())
         self.assertEqual(us["history"][-1]["trading_date"], prior_sessions(2)[0].isoformat())
         self.assertEqual(us["divergence_flags"], [WEAK_MARKET, EUPHORIA])
-        self.assertAlmostEqual(us["composite_score"], (95 + us["market_anchor"]["anchor_score"]) / 2)
+        self.assertAlmostEqual(us["composite_score"], (expected_us_text + us["market_anchor"]["anchor_score"]) / 2)
         self.assertTrue(all(item["market_anchor"] is not None for item in us["sectors"].values()))
         # DeepSeek sector classification populates TECH_GROWTH even when tickers only mention broad QQQ.
-        self.assertEqual(us["sectors"]["TECH_GROWTH"]["text_emotion_index"], 95)
+        self.assertAlmostEqual(us["sectors"]["TECH_GROWTH"]["text_emotion_index"], expected_us_text)
         self.assertEqual(us["sectors"]["TECH_GROWTH"]["scored_post_count"], 10)
         for code in (WEAK_MARKET, EUPHORIA, "VOLUME_SPIKE"):
             self.assertIn(code, us_html)
@@ -688,8 +698,9 @@ class DailyReportTests(unittest.TestCase):
 
                 self.provider.side_effect = social_api
                 ledger = EmotionLedger(market, self.runtime)
+                prior_pols = (("bluesky", 0.0), ("stocktwits", 0.0)) if market is Market.US else ()
                 for index, prior in enumerate(prior_sessions(5)):
-                    ledger.upsert(ledger_row(market, prior, index + 1))
+                    ledger.upsert(ledger_row(market, prior, index + 1, source_polarities=prior_pols))
                 before = ledger.path.read_bytes()
                 receipt = self.capture(market, at, append=True, scope="social")
                 self.assertFalse(any(source["platform"].endswith("_anchor") for source in receipt["platforms"]))
@@ -939,15 +950,15 @@ class DailyReportTests(unittest.TestCase):
         html, summary = self.verify_report(*self.cli_report(Market.CN), Market.CN)
         weights = summary["effective_weights"]
         self.assertEqual(set(weights), {"cls", "taoguba"})
-        self.assertAlmostEqual(weights["cls"], 4 / 7)
-        self.assertAlmostEqual(weights["taoguba"], 3 / 7)
+        self.assertAlmostEqual(weights["cls"], 0.10 / 0.34)
+        self.assertAlmostEqual(weights["taoguba"], 0.24 / 0.34)
         self.assertEqual(set(summary["missing_automatic_platforms"]), {"chinese_news", "xueqiu", "jisilu", "douyin"})
         self.assertNotIn(DOUYIN_AUTH_REQUIRED, summary["status_flags"])
         source = summary["audit"]["scoring"]["sources"]["taoguba"]
         self.assertEqual((source["status"], source["parsed_posts"]), ("VERIFIED", 1))
         row, = (row for row in re.findall(r"<tr>.*?</tr>", html) if 'class="plat-name">淘股吧社区' in row)
         self.assertIn("A 股短线与题材散户讨论", row)
-        self.assertIn("<span>43%</span>", row)
+        self.assertIn("<span>71%</span>", row)
 
     def test_douyin_daily_report_scores_video_and_comment_and_displays_source(self):
         stamp = int((CN_CAPTURE - timedelta(minutes=5)).timestamp())
@@ -971,7 +982,7 @@ class DailyReportTests(unittest.TestCase):
         ):
             capture_market(Market.CN, self.runtime, clock=lambda: CN_CAPTURE, env=env, scope="social")
         html, summary = self.verify_report(*self.cli_report(Market.CN), Market.CN)
-        self.assertAlmostEqual(summary["effective_weights"]["douyin"], 3 / 7)
+        self.assertAlmostEqual(summary["effective_weights"]["douyin"], 0.15 / 0.25)
         self.assertEqual(summary["audit"]["scoring"]["sector_pre_routed_counts"]["TECH_GROWTH"], 2)
         self.assertIn('class="plat-name">抖音搜索', html)
         self.assertIn("短视频文案与评论区散户情绪", html)

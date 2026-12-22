@@ -90,6 +90,25 @@ def _weights(payload: Mapping) -> dict:
     }
 
 
+def _calibrations(payload: Mapping) -> dict:
+    raw = _mapping(payload.get("platform_calibrations"))
+    result = {}
+    for code in PLATFORM_META:
+        item = _mapping(raw.get(code))
+        status = _enum(item.get("status"), ("CALIBRATED", "WARMUP_EXCLUDED"))
+        if status is None:
+            continue
+        result[code] = {
+            "status": status,
+            "window_days": _count(item.get("window_days")),
+            "offset_polarity": _number(item.get("offset_polarity"), -2, 2),
+            "offset_points": _number(item.get("offset_points"), -100, 100),
+            "raw_polarity": _number(item.get("raw_polarity"), -1, 1),
+            "calibrated_polarity": _number(item.get("calibrated_polarity"), -1, 1),
+        }
+    return result
+
+
 def _track(payload: Mapping) -> dict:
     raw_anchor = _mapping(payload.get("market_anchor"))
     anchor = _number(raw_anchor.get("anchor_score"), 0, 100)
@@ -109,6 +128,7 @@ def _track(payload: Mapping) -> dict:
         "post_count": _count(payload.get("post_count")),
         "scored_post_count": _count(payload.get("scored_post_count")),
         "effective_weights": _weights(payload),
+        "platform_calibrations": _calibrations(payload),
         "missing_automatic_platforms": [
             code for code in PLATFORM_META if code in _items(payload.get("missing_automatic_platforms"))
         ],

@@ -771,8 +771,8 @@ class ScoringTests(unittest.TestCase):
             counts[row["platform"]] = counts.get(row["platform"], 0) + 1
             self.assertIs(type(row["emotion_state"]), str)
             self.assertIs(type(row["sector"]), str)
-        # The five Xueqiu posts leave 25 slots to distribute using the active platform weights.
-        self.assertEqual(counts, {"xueqiu": 5, "chinese_news": 10, "bluesky": 15})
+        # The five Xueqiu posts leave 25 slots to distribute using the active platform weights (0.10 vs 0.20).
+        self.assertEqual(counts, {"xueqiu": 5, "chinese_news": 8, "bluesky": 17})
 
         # CN market with abundant high-like XHS posts must still keep automatic RSS sources in Top N.
         self.freeze("xhs", ("cn.json", CAPTURED, {"market": "CN", "posts": [

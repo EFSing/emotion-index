@@ -70,13 +70,16 @@ def _build_summary(
     anchors = build_market_anchors(market, day, cutoff_at, series, cnn)
     history = ledger.read_history(before=day, cutoff_at=cutoff_at)[-20:]
     observations = tuple(observation for entry in history for observation in entry.volume_observations())
+    platform_history = tuple(
+        obs for entry in history if (obs := entry.platform_polarity_observation()) is not None
+    )
     scoring_audit = scored.document["audit"].copy()
     heat = scoring_audit.pop("apewisdom_heat")
     volume_observed = any(
         scored.audit.window.window_start <= parse_utc_timestamp(source["first_usable_at"], "first_usable_at") <= cutoff_at
         for source in scoring_audit["sources"].values() if "first_usable_at" in source
     )
-    text = aggregate_market_text(scored.audit, scored.sentiments, scored.weights)
+    text = aggregate_market_text(scored.audit, scored.sentiments, scored.weights, platform_history=platform_history)
     snapshot = build_market_snapshot(text, observations, anchors, volume_observed=volume_observed)
     eligible_receipts = [receipt for receipt in reversed(receipts) if receipt.finished_at <= cutoff_at]
     xueqiu_flags = next((receipt.flags for receipt in eligible_receipts if receipt.checked_xueqiu), ())
@@ -97,10 +100,13 @@ def _ledger_entry(summary: dict) -> LedgerEntry:
             for sector in Sector if sector is not Sector.BROAD_MARKET
         )
     anchor = summary["market_anchor"]
+    raw_polarities = summary.get("source_polarities") or {}
+    source_polarities = tuple(sorted((platform, float(value)) for platform, value in raw_polarities.items()))
     return LedgerEntry(
         Market(summary["market"]), date.fromisoformat(summary["trading_date"]),
         parse_utc_timestamp(summary["cutoff_at"], "cutoff_at"), counts, summary["text_emotion_index"],
         summary["volume_zscore_20d"], anchor["anchor_score"] if anchor else None, summary["composite_score"],
+        source_polarities,
     )
 
 

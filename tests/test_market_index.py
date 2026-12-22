@@ -6,12 +6,14 @@ from math import log1p
 from pathlib import Path
 
 from emotion_index.domain.market import (
+    CalibrationStatus,
     DivergenceFlag,
     EmotionState,
     Market,
     MarketAnchor,
     MarketSectors,
     MarketWeights,
+    PlatformPolarityObservation,
     PostSentiment,
     Sector,
     TextFlag,
@@ -22,7 +24,7 @@ from emotion_index.domain.models import ObservationWindow, SocialPost
 from emotion_index.integrations.frozen_posts import load_market_config
 from emotion_index.integrations.providers.feed_registry import load_feed_registry
 from emotion_index.research.three_track import build_market_snapshot, classify_divergences
-from emotion_index.sentiment.market import aggregate_market_text
+from emotion_index.sentiment.market import aggregate_market_text, polarity_to_index
 from emotion_index.sources.filter import filter_point_in_time_posts, route_market_post, select_market_posts
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
@@ -52,10 +54,21 @@ class MarketIndexTests(unittest.TestCase):
         )
         return route_market_post(post, self.sectors[market])
 
-    def text_snapshot(self, market, posts=(), scores=(), window=None):
+    def text_snapshot(self, market, posts=(), scores=(), window=None, platform_history=()):
         window = self.window(market) if window is None else window
         audit = select_market_posts(window, posts, self.weights[market])
-        return aggregate_market_text(audit, scores, self.weights[market])
+        return aggregate_market_text(audit, scores, self.weights[market], platform_history=platform_history)
+
+    def platform_history(self, rows, market=Market.US):
+        trading_day = TRADING_DATE
+        for source_polarities in rows:
+            trading_day -= timedelta(days=1)
+            while trading_day.weekday() > 4:
+                trading_day -= timedelta(days=1)
+            visible = datetime.combine(trading_day, CUTOFF.timetz())
+            yield PlatformPolarityObservation(
+                market, trading_day, visible, tuple(sorted(source_polarities.items())),
+            )
 
     def history(self, counts, market=Market.US, sector=Sector.BROAD_MARKET):
         trading_day = TRADING_DATE
@@ -79,19 +92,19 @@ class MarketIndexTests(unittest.TestCase):
             PostSentiment(cn_xhs, -1, EmotionState.PANIC_CAPITULATION),
         )
 
-        for market, index, xhs_share in ((Market.US, 70, 0.30), (Market.CN, 60, 0.40)):
+        for market, polarity, xhs_share in ((Market.US, 0.4, 0.30), (Market.CN, 0.2, 0.40)):
             with self.subTest(market=market):
                 snapshot = build_market_snapshot(self.text_snapshot(market, posts, scores))
                 broad = snapshot.broad_market.text
                 self.assertEqual(broad.post_count, 2)
-                self.assertAlmostEqual(broad.text_emotion_index, index)
+                self.assertAlmostEqual(broad.text_emotion_index, polarity_to_index(polarity))
                 self.assertEqual(dict(broad.effective_weights), {"xueqiu": 1 - xhs_share, "xhs": xhs_share})
                 self.assertEqual(broad.panic_ratio, 0.5)
                 self.assertEqual(broad.euphoria_ratio, 0.5 if market == Market.US else 0.0)
                 self.assertEqual(broad.flags, ())
                 sectors = {reading.text.sector: reading.text for reading in snapshot.sectors}
                 self.assertEqual(set(sectors), set(Sector) - {Sector.BROAD_MARKET})
-                self.assertEqual(sectors[Sector.TECH_GROWTH].text_emotion_index, 100)
+                self.assertAlmostEqual(sectors[Sector.TECH_GROWTH].text_emotion_index, polarity_to_index(1.0))
                 self.assertIsNone(sectors[Sector.CYCLICAL_FINANCE].text_emotion_index)
                 self.assertEqual(sectors[Sector.DEFENSIVE_DIVIDEND].post_count, int(market == Market.CN))
 
@@ -163,8 +176,8 @@ class MarketIndexTests(unittest.TestCase):
             PostSentiment(auxiliary, -1, EmotionState.ANXIOUS),
         )
         text = self.text_snapshot(Market.CN, (primary, auxiliary), scores).buckets[0]
-        self.assertAlmostEqual(dict(text.effective_weights)["xueqiu"], 2 / 3)
-        self.assertAlmostEqual(text.text_emotion_index, 100 * 2 / 3)
+        self.assertAlmostEqual(dict(text.effective_weights)["xueqiu"], 0.36 / 0.43)
+        self.assertAlmostEqual(text.text_emotion_index, polarity_to_index((0.36 - 0.07) / 0.43))
         self.assertEqual(set(text.missing_automatic_platforms), {"cls", "chinese_news", "taoguba", "douyin"})
         self.assertEqual(text.flags, (TextFlag.XHS_NOT_PROVIDED,))
 
@@ -176,13 +189,13 @@ class MarketIndexTests(unittest.TestCase):
 
         xhs_score = PostSentiment(xhs, -1, EmotionState.PANIC_CAPITULATION)
         calibrated = self.text_snapshot(Market.CN, (primary, auxiliary, xhs), (*scores, xhs_score)).buckets[0]
-        self.assertAlmostEqual(dict(calibrated.effective_weights)["xueqiu"], 0.4)
-        self.assertAlmostEqual(dict(calibrated.effective_weights)["jisilu"], 0.2)
+        self.assertAlmostEqual(dict(calibrated.effective_weights)["xueqiu"], 0.36 / 0.43 * 0.6)
+        self.assertAlmostEqual(dict(calibrated.effective_weights)["jisilu"], 0.07 / 0.43 * 0.6)
         self.assertEqual(dict(calibrated.effective_weights)["xhs"], 0.4)
 
         xhs_only = self.text_snapshot(Market.CN, (xhs,), (xhs_score,)).buckets[0]
         self.assertEqual(xhs_only.effective_weights, (("xhs", 1.0),))
-        self.assertEqual(xhs_only.text_emotion_index, 0)
+        self.assertAlmostEqual(xhs_only.text_emotion_index, polarity_to_index(-1.0))
 
         empty = build_market_snapshot(self.text_snapshot(Market.CN, (primary,))).broad_market
         self.assertIsNone(empty.text.text_emotion_index)
@@ -209,13 +222,14 @@ class MarketIndexTests(unittest.TestCase):
         scores = tuple(PostSentiment(post, -1, EmotionState.PANIC_CAPITULATION) for post in (*posts[1:], edit))
         scores += (PostSentiment(visible, 0.4, EmotionState.OPTIMISTIC),)
         window = self.window(Market.US, ("bluesky", "xhs", "reddit"))
+        zero_offset_history = tuple(self.platform_history([{"bluesky": 0.0, "stocktwits": 0.0}] * 5))
 
-        snapshot = self.text_snapshot(Market.US, posts, scores, window)
+        snapshot = self.text_snapshot(Market.US, posts, scores, window, platform_history=zero_offset_history)
         self.assertEqual(snapshot.audit.eligible_posts, (visible,))
         self.assertEqual(snapshot.audit.late_unavailable_count, 1)
         self.assertEqual(snapshot.audit.out_of_window_count, 1)
         self.assertEqual(snapshot.audit.unsupported_platform_count, 2)
-        self.assertEqual(snapshot.buckets[0].text_emotion_index, 70.0)
+        self.assertAlmostEqual(snapshot.buckets[0].text_emotion_index, polarity_to_index(0.4))
         self.assertEqual(snapshot.buckets[0].flags, (TextFlag.XHS_NOT_PROVIDED,))
 
         mixed_case = filter_point_in_time_posts(
@@ -232,30 +246,100 @@ class MarketIndexTests(unittest.TestCase):
             PostSentiment(quiet, -1, EmotionState.PANIC_CAPITULATION),
             PostSentiment(other, -1, EmotionState.ANXIOUS),
         )
-        broad = self.text_snapshot(Market.US, (popular, quiet, other), scores).buckets[0]
+        zero_offset_history = tuple(self.platform_history([{"bluesky": 0.0, "stocktwits": 0.0}] * 5))
+        broad = self.text_snapshot(
+            Market.US, (popular, quiet, other), scores, platform_history=zero_offset_history,
+        ).buckets[0]
         bluesky_polarity = log1p(100) / (2 + log1p(100))
         self.assertEqual(dict(broad.effective_weights), {"bluesky": 0.20 / 0.45, "stocktwits": 0.25 / 0.45})
-        self.assertAlmostEqual(broad.text_emotion_index, (1 + (0.20 * bluesky_polarity - 0.25) / 0.45) * 50)
+        self.assertAlmostEqual(broad.text_emotion_index, polarity_to_index((0.20 * bluesky_polarity - 0.25) / 0.45))
         self.assertEqual(broad.euphoria_ratio, 1 / 3)
         self.assertEqual(broad.panic_ratio, 1 / 3)
 
     def test_market_weights_and_stocktwits_label_domain(self):
         self.assertEqual(dict(self.weights[Market.US].automatic), {
-            "stocktwits": 0.25, "us_news": 0.20, "bluesky": 0.20, "chinese_news": 0.15, "xueqiu": 0.10, "douyin": 0.10,
+            "stocktwits": 0.25, "bluesky": 0.20, "xueqiu": 0.20, "us_news": 0.15, "chinese_news": 0.10, "douyin": 0.10,
         })
         self.assertEqual(dict(self.weights[Market.CN].automatic), {
-            "cls": 0.20, "chinese_news": 0.20, "xueqiu": 0.20, "taoguba": 0.15, "douyin": 0.15, "jisilu": 0.10,
+            "xueqiu": 0.36, "taoguba": 0.24, "cls": 0.10, "chinese_news": 0.08, "jisilu": 0.07, "douyin": 0.15,
         })
+        self.assertEqual(self.weights[Market.US].peer_calibrated_platforms, ("bluesky",))
+        self.assertEqual(self.weights[Market.CN].peer_calibrated_platforms, ())
         self.assertEqual((self.weights[Market.US].xhs_weight, self.weights[Market.CN].xhs_weight), (0.30, 0.40))
         post = self.post(Market.US, "stocktwits", "fixture").post
         self.assertIsNone(post.native_sentiment)
         with self.assertRaisesRegex(ValueError, "native_sentiment"):
             replace(post, native_sentiment="Neutral")
 
+    def test_tanh_mapping_exact_values_and_monotonicity(self):
+        self.assertAlmostEqual(polarity_to_index(0.0), 50.0)
+        self.assertAlmostEqual(polarity_to_index(0.4), 88.07970779778825)
+        self.assertAlmostEqual(polarity_to_index(-0.4), 11.920292202211755)
+        self.assertAlmostEqual(polarity_to_index(1.0), 99.33071490757152)
+        self.assertAlmostEqual(polarity_to_index(-1.0), 0.6692850924284855)
+        self.assertAlmostEqual(polarity_to_index(2.0), polarity_to_index(1.0))
+        self.assertAlmostEqual(polarity_to_index(-2.0), polarity_to_index(-1.0))
+        grid = [polarity_to_index(step / 20.0) for step in range(-20, 21)]
+        self.assertTrue(all(left < right for left, right in zip(grid, grid[1:])))
+
+    def test_bluesky_pit_calibration_zero_lookahead_warmup_and_rolling_window(self):
+        bsky = self.post(Market.US, "bluesky", "b1")
+        st = self.post(Market.US, "stocktwits", "s1")
+        xq = self.post(Market.US, "xueqiu", "x1")
+        scores = (
+            PostSentiment(bsky, 0.40, EmotionState.OPTIMISTIC),
+            PostSentiment(st, 0.10, EmotionState.NEUTRAL),
+            PostSentiment(xq, -0.10, EmotionState.NEUTRAL),
+        )
+
+        # Warmup (< 5 days): bluesky excluded from absolute weights, normalized to peers, raw still recorded.
+        warmup_hist = tuple(self.platform_history([{"bluesky": 0.30, "stocktwits": 0.0, "xueqiu": 0.0}] * 4))
+        warmup_broad = self.text_snapshot(Market.US, (bsky, st, xq), scores, platform_history=warmup_hist).buckets[0]
+        self.assertEqual(dict(warmup_broad.effective_weights), {"stocktwits": 0.25 / 0.45, "xueqiu": 0.20 / 0.45})
+        self.assertAlmostEqual(dict(warmup_broad.source_polarities)["bluesky"], 0.40)
+        cal_w, = warmup_broad.platform_calibrations
+        self.assertEqual(cal_w.status, CalibrationStatus.WARMUP_EXCLUDED)
+        self.assertEqual(cal_w.window_days, 4)
+        self.assertIsNone(cal_w.offset_polarity)
+        self.assertIsNone(cal_w.offset_points)
+        self.assertAlmostEqual(cal_w.raw_polarity, 0.40)
+        self.assertIsNone(cal_w.calibrated_polarity)
+
+        # Rolling window (25 historical days -> only latest 20 used; oldest 5 extreme rows ignored).
+        recent_20 = [{"bluesky": 0.30, "stocktwits": 0.10, "xueqiu": 0.10}] * 20
+        old_5 = [{"bluesky": -1.0, "stocktwits": 1.0, "xueqiu": 1.0}] * 5
+        base_hist = tuple(self.platform_history(recent_20 + old_5))
+        base_broad = self.text_snapshot(Market.US, (bsky, st, xq), scores, platform_history=base_hist).buckets[0]
+        cal_b, = base_broad.platform_calibrations
+        self.assertEqual(cal_b.status, CalibrationStatus.CALIBRATED)
+        self.assertEqual(cal_b.window_days, 20)
+        self.assertAlmostEqual(cal_b.offset_polarity, 0.20)
+        self.assertAlmostEqual(cal_b.offset_points, 10.0)
+        self.assertAlmostEqual(cal_b.raw_polarity, 0.40)
+        self.assertAlmostEqual(cal_b.calibrated_polarity, 0.20)
+        expected_weighted = (0.20 * 0.20 + 0.25 * 0.10 + 0.20 * (-0.10)) / 0.65
+        self.assertAlmostEqual(base_broad.text_emotion_index, polarity_to_index(expected_weighted))
+
+        # Strict PIT zero-lookahead: injecting extreme d == t, d > t, or available_at > cutoff_at must change nothing.
+        leaked_hist = base_hist + (
+            PlatformPolarityObservation(Market.US, TRADING_DATE, CUTOFF, (("bluesky", -1.0), ("stocktwits", 1.0))),
+            PlatformPolarityObservation(
+                Market.US, TRADING_DATE + timedelta(days=1), CUTOFF, (("bluesky", 1.0), ("stocktwits", -1.0)),
+            ),
+            PlatformPolarityObservation(
+                Market.US, TRADING_DATE - timedelta(days=1), CUTOFF + timedelta(seconds=1),
+                (("bluesky", 1.0), ("stocktwits", -1.0)),
+            ),
+        )
+        pit_broad = self.text_snapshot(Market.US, (bsky, st, xq), scores, platform_history=leaked_hist).buckets[0]
+        self.assertEqual(pit_broad.platform_calibrations, base_broad.platform_calibrations)
+        self.assertEqual(pit_broad.text_emotion_index, base_broad.text_emotion_index)
+
     def test_volume_uses_latest_twenty_same_market_days_and_visible_anchors(self):
         posts = tuple(self.post(Market.US, "bluesky", str(i), ("XLK",)) for i in range(4))
         scores = (PostSentiment(posts[0], 0.7, EmotionState.EUPHORIA_FOMO),)
-        text = self.text_snapshot(Market.US, posts, scores)
+        zero_offset_history = tuple(self.platform_history([{"bluesky": 0.0, "stocktwits": 0.0}] * 5))
+        text = self.text_snapshot(Market.US, posts, scores, platform_history=zero_offset_history)
         history = tuple(self.history([0, 2] * 10 + [900]))
         sector_history = tuple(self.history([0, 2] * 3, sector=Sector.TECH_GROWTH))
         history += sector_history + (
@@ -274,11 +358,12 @@ class MarketIndexTests(unittest.TestCase):
         )
         snapshot = build_market_snapshot(text, tuple(reversed(history)), anchors)
         broad = snapshot.broad_market
+        expected_text = polarity_to_index(0.7)
         self.assertEqual(broad.volume.baseline_days, 20)
         self.assertEqual(broad.volume.volume_zscore_20d, 3.0)
         self.assertEqual(broad.volume.flag, VolumeFlag.VOLUME_SPIKE)
         self.assertEqual(broad.market_anchor, anchor)
-        self.assertEqual(broad.composite_score, 65.0)
+        self.assertAlmostEqual(broad.composite_score, (expected_text + 45.0) / 2)
         self.assertEqual(broad.divergence_flags, (
             DivergenceFlag.SOCIAL_OVERHEATED_VS_MARKET_WEAK,
             DivergenceFlag.EXTREME_EUPHORIA_WARNING,
@@ -287,8 +372,11 @@ class MarketIndexTests(unittest.TestCase):
         self.assertEqual(tech.volume.baseline_days, 6)
         self.assertEqual(tech.volume.volume_zscore_20d, 3.0)
         self.assertEqual(tech.market_anchor, sector_anchor)
-        self.assertEqual(tech.composite_score, 67.5)
-        self.assertEqual(tech.divergence_flags, (DivergenceFlag.EXTREME_EUPHORIA_WARNING,))
+        self.assertAlmostEqual(tech.composite_score, (expected_text + 50.0) / 2)
+        self.assertEqual(tech.divergence_flags, (
+            DivergenceFlag.SOCIAL_OVERHEATED_VS_MARKET_WEAK,
+            DivergenceFlag.EXTREME_EUPHORIA_WARNING,
+        ))
 
     def test_volume_warmup_zero_variance_and_cold_boundary(self):
         text = self.text_snapshot(Market.US)
@@ -314,14 +402,21 @@ class MarketIndexTests(unittest.TestCase):
 
     def test_divergence_thresholds_and_missing_optional_tracks(self):
         cases = (
-            ((70, 1.0, 45), (DivergenceFlag.SOCIAL_OVERHEATED_VS_MARKET_WEAK,)),
-            ((69.99, 1.0, 45), ()),
-            ((70, 0.99, 45), ()),
-            ((70, 1.0, 45.01), ()),
-            ((70, None, 45), ()),
-            ((30, None, 55), (DivergenceFlag.SOCIAL_PANIC_VS_MARKET_RESILIENT,)),
-            ((30.01, 0, 55), ()),
-            ((30, 0, 54.99), ()),
+            # Overheated vs weak market: (text >= 60 and anchor <= 48) or (text - anchor >= 10 and text >= 58)
+            ((60.0, None, 48.0), (DivergenceFlag.SOCIAL_OVERHEATED_VS_MARKET_WEAK,)),
+            ((58.0, None, 48.0), (DivergenceFlag.SOCIAL_OVERHEATED_VS_MARKET_WEAK,)),
+            ((62.0, 0.0, 51.5), (DivergenceFlag.SOCIAL_OVERHEATED_VS_MARKET_WEAK,)),  # US 12-16 positive divergence
+            ((59.99, 1.0, 48.0), (DivergenceFlag.SOCIAL_OVERHEATED_VS_MARKET_WEAK,)),  # gap >= 10 and text >= 58
+            ((57.99, 1.0, 47.0), ()),  # CN chop day: text < 58 does not false-trigger
+            ((60.0, 1.0, 50.01), ()),  # anchor > 48 and gap < 10
+            ((55.0, 0.2, 48.0), ()),  # CN neutral chop day: no false trigger
+            # Panic vs resilient market: (text <= 40 and anchor >= 46) or (anchor - text >= 10 and text <= 45)
+            ((40.0, None, 46.0), (DivergenceFlag.SOCIAL_PANIC_VS_MARKET_RESILIENT,)),
+            ((45.0, None, 55.0), (DivergenceFlag.SOCIAL_PANIC_VS_MARKET_RESILIENT,)),  # US 12-04 negative divergence
+            ((45.01, 0.0, 60.0), ()),  # text > 45 does not trigger
+            ((40.01, 0.0, 46.0), ()),  # text > 40 and gap < 10
+            ((40.0, 0.0, 45.99), ()),  # anchor < 46 and gap < 10
+            # Extreme sentiment boundaries unchanged
             ((80, None, None), (DivergenceFlag.EXTREME_EUPHORIA_WARNING,)),
             ((20, None, None), (DivergenceFlag.EXTREME_CAPITULATION_ALERT,)),
             ((20.01, None, None), ()),

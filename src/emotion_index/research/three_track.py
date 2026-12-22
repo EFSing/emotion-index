@@ -48,11 +48,14 @@ def classify_divergences(
     flags = []
     if anchor_score is not None:
         if (
-            text_emotion_index >= 70.0 and anchor_score <= 45.0
-            and volume_zscore_20d is not None and volume_zscore_20d >= 1.0
+            (text_emotion_index >= 60.0 and anchor_score <= 48.0)
+            or (text_emotion_index - anchor_score >= 10.0 and text_emotion_index >= 58.0)
         ):
             flags.append(DivergenceFlag.SOCIAL_OVERHEATED_VS_MARKET_WEAK)
-        if text_emotion_index <= 30.0 and anchor_score >= 55.0:
+        if (
+            (text_emotion_index <= 40.0 and anchor_score >= 46.0)
+            or (anchor_score - text_emotion_index >= 10.0 and text_emotion_index <= 45.0)
+        ):
             flags.append(DivergenceFlag.SOCIAL_PANIC_VS_MARKET_RESILIENT)
 
     if text_emotion_index >= 80.0:

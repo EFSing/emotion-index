@@ -15,6 +15,7 @@ from emotion_index.domain.catalog import (
     DANGER_FLAGS,
     FLAG_NAMES,
     INFO_FLAGS,
+    PLATFORM_META,
     SECTOR_EN_NAMES,
     SECTOR_NAMES,
     SECTOR_ORDER,
@@ -706,11 +707,35 @@ def _render_platforms_block(market_key: str, snap: Mapping[str, Any]) -> str:
     ) or '<span class="td-sub">无有效观测标的</span>'
     vix_src = anchor_audit.get("vix_source")
     vix_html = f'<span>VIX 来源：<strong>{_e(str(vix_src).upper())}</strong></span>' if market_key == "US" and vix_src else ""
+    cal_items = []
+    for code, cal in (snap.get("platform_calibrations") or {}).items():
+        if not isinstance(cal, Mapping):
+            continue
+        plat_name = PLATFORM_META.get(code, (code, ""))[0]
+        status = cal.get("status")
+        win = _fmt_int(cal.get("window_days"))
+        raw_p = f"{float(cal['raw_polarity']):+.3f}" if _is_num(cal.get("raw_polarity")) else "—"
+        if status == "CALIBRATED":
+            cal_p = f"{float(cal['calibrated_polarity']):+.3f}" if _is_num(cal.get("calibrated_polarity")) else "—"
+            off = _fmt_signed(cal.get("offset_points"), " 分")
+            cal_items.append(
+                f'<span class="micro-tag is-accent">{_e(plat_name)} 20日 PIT 校零：已校零（基线 {win} 日，偏移 {off}，原始 {raw_p} → 校零 {cal_p}）</span>'
+            )
+        elif status == "WARMUP_EXCLUDED":
+            cal_items.append(
+                f'<span class="micro-tag is-warn">{_e(plat_name)} 20日 PIT 校零：冷启动剔除（基线 {win}/5 日，原始 {raw_p}）</span>'
+            )
+    cal_strip = (
+        f'<div class="anchor-inline-strip"><div><strong>平台校零审计：</strong>'
+        f'<span class="pill-list" style="display:inline-flex;margin-left:6px">{"".join(cal_items)}</span></div></div>'
+        if cal_items else ""
+    )
     return (
         '<div class="table-wrap"><table class="table">'
         '<thead><tr><th>来源平台</th><th>校验状态</th><th class="num">有效权重</th>'
         '<th class="num">解析帖数</th><th class="num">载入批次</th><th class="num">异常行数</th></tr></thead>'
         f"<tbody>{tbody}</tbody></table></div>"
+        f"{cal_strip}"
         '<div class="anchor-inline-strip">'
         f'<div><strong>盘面锚有效观测：</strong><span class="pill-list" style="display:inline-flex;margin-left:6px">{obs_pills}</span></div>'
         f'<div>{vix_html} <span>载入批次：<strong>{_fmt_int(anchor_audit.get("batches_loaded"))}</strong></span></div>'
