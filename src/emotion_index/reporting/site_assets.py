@@ -2178,6 +2178,24 @@ document.addEventListener('DOMContentLoaded', () => {
       const vixText = marketKey === 'US' && anchorAudit.vix_source
         ? `<span>VIX 来源：<strong>${esc(anchorAudit.vix_source.toUpperCase())}</strong></span>`
         : '';
+      const calEntries = Object.entries(snap.platform_calibrations || {}).map(([code, cal]) => {
+        if (!cal || typeof cal !== 'object') return '';
+        const name = code === 'bluesky' ? 'Bluesky' : code;
+        const win = fmtInt(cal.window_days);
+        const rawP = isNum(cal.raw_polarity) ? `${cal.raw_polarity >= 0 ? '+' : ''}${cal.raw_polarity.toFixed(3)}` : '—';
+        if (cal.status === 'CALIBRATED') {
+          const calP = isNum(cal.calibrated_polarity) ? `${cal.calibrated_polarity >= 0 ? '+' : ''}${cal.calibrated_polarity.toFixed(3)}` : '—';
+          const off = fmtSigned(cal.offset_points, ' 分');
+          return `<span class="micro-tag is-accent">${esc(name)} 20日 PIT 校零：已校零（基线 ${win} 日，偏移 ${off}，原始 ${rawP} → 校零 ${calP}）</span>`;
+        }
+        if (cal.status === 'WARMUP_EXCLUDED') {
+          return `<span class="micro-tag is-warn">${esc(name)} 20日 PIT 校零：冷启动剔除（基线 ${win}/5 日，原始 ${rawP}）</span>`;
+        }
+        return '';
+      }).filter(Boolean).join('');
+      const calStrip = calEntries
+        ? `<div class="anchor-inline-strip"><div><strong>平台校零审计：</strong><span class="pill-list" style="display:inline-flex;margin-left:6px">${calEntries}</span></div></div>`
+        : '';
       platEl.innerHTML = `
         <div class="table-wrap">
           <table class="table">
@@ -2185,6 +2203,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <tbody>${rows || '<tr><td colspan="6" class="empty-row">当前快照暂无平台采集明细。</td></tr>'}</tbody>
           </table>
         </div>
+        ${calStrip}
         <div class="anchor-inline-strip">
           <div><strong>盘面锚有效观测：</strong><span class="pill-list" style="display:inline-flex;margin-left:6px">${obsList}</span></div>
           <div>${vixText} <span>载入批次：<strong>${fmtInt(anchorAudit.batches_loaded)}</strong></span></div>

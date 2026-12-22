@@ -14,7 +14,7 @@ from emotion_index.integrations.storage import atomic_replace_bytes, read_option
 
 
 def _encode(entry: LedgerEntry) -> str:
-    return json.dumps({
+    payload = {
         "schema_version": 1,
         "market": entry.market.value,
         "trading_date": entry.trading_date.isoformat(),
@@ -24,7 +24,10 @@ def _encode(entry: LedgerEntry) -> str:
         "volume_zscore_20d": entry.volume_zscore_20d,
         "anchor_score": entry.anchor_score,
         "composite_score": entry.composite_score,
-    }, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    }
+    if entry.source_polarities:
+        payload["source_polarities"] = {platform: polarity for platform, polarity in entry.source_polarities}
+    return json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
 def _decode(line: bytes, market: Market) -> LedgerEntry:
@@ -34,10 +37,18 @@ def _decode(line: bytes, market: Market) -> LedgerEntry:
     counts = row["post_counts"]
     if not isinstance(counts, dict) or (counts and set(counts) != {sector.value for sector in Sector}):
         raise ValueError("invalid ledger sectors")
+    raw_polarities = row.get("source_polarities")
+    if raw_polarities is None:
+        source_polarities = ()
+    elif isinstance(raw_polarities, dict):
+        source_polarities = tuple(sorted((platform, value) for platform, value in raw_polarities.items()))
+    else:
+        raise ValueError("invalid ledger source_polarities")
     return LedgerEntry(
         market, date.fromisoformat(row["trading_date"]), parse_utc_timestamp(row["cutoff_at"], "cutoff_at"),
         tuple((sector, counts[sector.value]) for sector in Sector if sector.value in counts),
         row["text_emotion_index"], row["volume_zscore_20d"], row["anchor_score"], row["composite_score"],
+        source_polarities,
     )
 
 

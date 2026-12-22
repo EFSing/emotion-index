@@ -321,6 +321,18 @@ def _track_payload(reading: ThreeTrackReading) -> dict:
         "effective_weights": dict(reading.text.effective_weights),
         "missing_automatic_platforms": list(reading.text.missing_automatic_platforms),
         "text_flags": [flag.value for flag in reading.text.flags],
+        "source_polarities": dict(reading.text.source_polarities),
+        "platform_calibrations": {
+            item.platform: {
+                "status": item.status.value,
+                "window_days": item.window_days,
+                "offset_polarity": item.offset_polarity,
+                "offset_points": item.offset_points,
+                "raw_polarity": item.raw_polarity,
+                "calibrated_polarity": item.calibrated_polarity,
+            }
+            for item in reading.text.platform_calibrations
+        },
     }
 
 
@@ -591,6 +603,33 @@ def _render_sources_section(summary: dict, market_code: str) -> str:
         anchor_footnote = f"客观盘面锚已校验标的（{len(anchor_obs)} 个）：{anchor_list}"
         batch_label = "盘中批次数"
 
+    calibrations = summary.get("platform_calibrations") or {}
+    calibration_notes: list[str] = []
+    for plat, cal in calibrations.items():
+        if not isinstance(cal, dict):
+            continue
+        plat_name = PLATFORM_META.get(plat, (plat, ""))[0]
+        status = cal.get("status")
+        win_days = cal.get("window_days", 0)
+        raw_p = cal.get("raw_polarity")
+        cal_p = cal.get("calibrated_polarity")
+        off_pts = cal.get("offset_points")
+        if status == "CALIBRATED":
+            raw_txt = f"{raw_p:+.3f}" if isinstance(raw_p, (int, float)) else "—"
+            cal_txt = f"{cal_p:+.3f}" if isinstance(cal_p, (int, float)) else "—"
+            off_txt = f"{off_pts:+.2f} 分" if isinstance(off_pts, (int, float)) else "—"
+            calibration_notes.append(
+                f"{html.escape(plat_name)} 20日 PIT 同伴源校零：已校零（<code>CALIBRATED</code>，"
+                f"窗口 {win_days} 日，偏移 {off_txt}，原始极性 {raw_txt} → 校零极性 {cal_txt}）"
+            )
+        elif status == "WARMUP_EXCLUDED":
+            raw_txt = f"{raw_p:+.3f}" if isinstance(raw_p, (int, float)) else "—"
+            calibration_notes.append(
+                f"{html.escape(plat_name)} 20日 PIT 同伴源校零：冷启动剔除（<code>WARMUP_EXCLUDED</code>，"
+                f"历史基线 {win_days}/5 日，原始极性 {raw_txt}，权重自动归并至其余自动源）"
+            )
+    calibration_html = "".join(f'<p class="footnote">{note}</p>' for note in calibration_notes)
+
     return (
         '<section class="card">'
         '<div class="section-head"><div><h2>数据来源与采集透明度</h2>'
@@ -601,6 +640,7 @@ def _render_sources_section(summary: dict, market_code: str) -> str:
         '<thead><tr><th>数据源</th><th>状态</th><th class="num">文本有效权重</th>'
         f'<th class="num">原始解析帖数</th><th class="num">{batch_label}</th></tr></thead>'
         f'<tbody>{"".join(platform_rows)}</tbody></table></div>'
+        f'{calibration_html}'
         f'{apewisdom_html}'
         f'<p class="footnote">{anchor_footnote}</p>'
         '</section>'
@@ -643,7 +683,8 @@ def _render_methodology_details(market_code: str) -> str:
         '<h3>2. 三轨情绪指标与合成总分</h3>'
         '<ul class="method-ul">'
         '<li><b>轨① 社交文本极性（0–100）</b>：精选帖子经 DeepSeek（或降级双语词典）打分到 [-1, +1]，'
-        '按平台有效权重加权并线性映射至 0–100（50 为中性，≥ 60 偏乐观，≥ 80 极度乐观，≤ 40 偏恐慌，≤ 20 极度恐慌）。</li>'
+        '按平台有效权重汇总为加权极性（美股 Bluesky 采用严格无前视 20 日相对同伴源滚动校零，不足 5 日自动冷启动剔除），'
+        '再经平滑双曲正切 <code>50 + 50 × tanh(2.5 × polarity)</code> 映射至 0–100（[40, 60) 为中性，≥ 60 偏乐观，≥ 80 极度乐观，≤ 40 偏恐慌，≤ 20 极度恐慌）。</li>'
         '<li><b>轨② 20 日讨论声量（Z-Score）</b>：以近 20 个交易日全量有效帖数为基线计算标准分；'
         '仅衡量关注度冷热，不代表多空方向，因此不直接计入合成总分。历史不足 5 日标记为预热期（WARMUP）。</li>'
         f'<li><b>轨③ 客观盘面情绪锚（0–100）</b>：{anchor_formula}</li>'
@@ -653,8 +694,8 @@ def _render_methodology_details(market_code: str) -> str:
         '<div class="method-block">'
         '<h3>3. 背离与极端情绪警示触发条件</h3>'
         '<ul class="method-ul">'
-        '<li><b>社交过热 vs 盘面偏弱</b>：文本极性 ≥ 70 且 声量 Z-Score ≥ +1.0 且 盘面锚 ≤ 45。</li>'
-        '<li><b>社交恐慌 vs 盘面韧性</b>：文本极性 ≤ 30 且 盘面锚 ≥ 55。</li>'
+        '<li><b>社交过热 vs 盘面偏弱</b>：文本极性 ≥ 60 且 盘面锚 ≤ 48，或（文本 − 盘面 ≥ 10 且 文本 ≥ 58）。</li>'
+        '<li><b>社交恐慌 vs 盘面韧性</b>：文本极性 ≤ 40 且 盘面锚 ≥ 46，或（盘面 − 文本 ≥ 10 且 文本 ≤ 45）。</li>'
         '<li><b>极度狂热 / 极度恐慌</b>：文本极性 ≥ 80 或 ≤ 20（将联动 Bark 实时推送）。</li>'
         '</ul>'
         '</div>'

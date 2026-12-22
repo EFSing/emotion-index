@@ -37,6 +37,11 @@ class TextFlag(str, Enum):
     XHS_NOT_SCORED = "XHS_NOT_SCORED"
 
 
+class CalibrationStatus(str, Enum):
+    CALIBRATED = "CALIBRATED"
+    WARMUP_EXCLUDED = "WARMUP_EXCLUDED"
+
+
 class VolumeFlag(str, Enum):
     WARMUP = "WARMUP"
     ZERO_VARIANCE = "ZERO_VARIANCE"
@@ -57,12 +62,24 @@ class MarketWeights:
     market: Market
     automatic: tuple[tuple[str, float], ...]
     xhs_weight: float
+    peer_calibrated_platforms: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(
-        cls, market: Market, automatic: Mapping[str, float], xhs_weight: float,
+        cls,
+        market: Market,
+        automatic: Mapping[str, float],
+        xhs_weight: float,
+        peer_calibrated_platforms: Sequence[str] = (),
     ) -> MarketWeights:
-        return cls(market, tuple(sorted(automatic.items())), xhs_weight)
+        if isinstance(peer_calibrated_platforms, str):
+            raise ValueError("peer_calibrated_platforms must be a sequence of platform names")
+        return cls(
+            market,
+            tuple(sorted(automatic.items())),
+            xhs_weight,
+            tuple(sorted(peer_calibrated_platforms)),
+        )
 
     def __post_init__(self) -> None:
         if not isinstance(self.market, Market):
@@ -81,6 +98,15 @@ class MarketWeights:
             raise ValueError("automatic weights must sum to 1")
         if isinstance(self.xhs_weight, bool) or not 0.0 < self.xhs_weight < 1.0:
             raise ValueError("xhs_weight must be between 0 and 1")
+        calibrated = set()
+        for platform in self.peer_calibrated_platforms:
+            if (
+                not isinstance(platform, str) or not platform
+                or platform != platform.strip().lower()
+                or platform not in platforms or platform in calibrated
+            ):
+                raise ValueError(f"Invalid or duplicate peer calibrated platform: {platform!r}")
+            calibrated.add(platform)
 
     @property
     def platforms(self) -> frozenset[str]:
@@ -210,6 +236,52 @@ class MarketSourceAudit:
 
 
 @dataclass(frozen=True)
+class PlatformCalibration:
+    platform: str
+    status: CalibrationStatus
+    window_days: int
+    offset_polarity: float | None = None
+    offset_points: float | None = None
+    raw_polarity: float | None = None
+    calibrated_polarity: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.platform, str) or not self.platform or self.platform != self.platform.strip().lower():
+            raise ValueError(f"Invalid calibration platform: {self.platform!r}")
+        if not isinstance(self.status, CalibrationStatus):
+            raise ValueError("invalid calibration status")
+        if type(self.window_days) is not int or self.window_days < 0:
+            raise ValueError("window_days must be a non-negative integer")
+        for value in (self.offset_polarity, self.offset_points):
+            if value is not None and (isinstance(value, bool) or not math.isfinite(value)):
+                raise ValueError("calibration offset must be finite")
+        for value in (self.raw_polarity, self.calibrated_polarity):
+            if value is not None and (isinstance(value, bool) or not -1.0 <= value <= 1.0):
+                raise ValueError("calibration polarity must be between -1 and 1")
+
+
+@dataclass(frozen=True)
+class PlatformPolarityObservation:
+    market: Market
+    trading_date: date
+    available_at: datetime
+    source_polarities: tuple[tuple[str, float], ...]
+
+    def __post_init__(self) -> None:
+        _validate_daily_input(self.market, self.trading_date, Sector.BROAD_MARKET, self.available_at)
+        seen = set()
+        for platform, polarity in self.source_polarities:
+            if (
+                not isinstance(platform, str) or not platform
+                or platform != platform.strip().lower() or platform in seen
+            ):
+                raise ValueError(f"Invalid or duplicate source polarity platform: {platform!r}")
+            if isinstance(polarity, bool) or not -1.0 <= polarity <= 1.0:
+                raise ValueError(f"Invalid source polarity for {platform}: {polarity!r}")
+            seen.add(platform)
+
+
+@dataclass(frozen=True)
 class TextEmotion:
     sector: Sector
     post_count: int
@@ -220,6 +292,8 @@ class TextEmotion:
     effective_weights: tuple[tuple[str, float], ...]
     missing_automatic_platforms: tuple[str, ...]
     flags: tuple[TextFlag, ...]
+    source_polarities: tuple[tuple[str, float], ...] = ()
+    platform_calibrations: tuple[PlatformCalibration, ...] = ()
 
 
 @dataclass(frozen=True)

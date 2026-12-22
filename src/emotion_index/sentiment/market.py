@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from math import fsum
+from datetime import date, datetime
+from math import fsum, tanh
 from statistics import fmean
 
 from emotion_index.domain.market import (
+    CalibrationStatus,
     EmotionState,
+    Market,
     MarketPost,
     MarketSourceAudit,
     MarketTextSnapshot,
     MarketWeights,
+    PlatformCalibration,
+    PlatformPolarityObservation,
     PostSentiment,
     Sector,
     TextEmotion,
@@ -18,12 +23,70 @@ from emotion_index.domain.market import (
 )
 from emotion_index.sentiment.scorer import post_engagement_weight
 
+TEXT_TANH_K = 2.5
+CALIBRATION_MIN_DAYS = 5
+CALIBRATION_WINDOW_DAYS = 20
+
+
+def polarity_to_index(polarity: float) -> float:
+    """Map weighted polarity in [-1, 1] to [0, 100] with smooth tanh(2.5) expansion."""
+    clamped = max(-1.0, min(1.0, polarity))
+    return 50.0 + 50.0 * tanh(TEXT_TANH_K * clamped)
+
+
+def compute_peer_calibrations(
+    market: Market,
+    trading_date: date,
+    cutoff_at: datetime,
+    weights: MarketWeights,
+    history: tuple[PlatformPolarityObservation, ...] = (),
+) -> dict[str, tuple[CalibrationStatus, int, float | None]]:
+    """Compute strict point-in-time (d < t) peer-relative rolling offsets for calibrated platforms."""
+    if not weights.peer_calibrated_platforms:
+        return {}
+
+    by_day: dict[date, dict[str, float]] = {}
+    for item in history:
+        if item.market != market or item.trading_date >= trading_date or item.available_at > cutoff_at:
+            continue
+        if item.trading_date in by_day:
+            raise ValueError(f"Duplicate platform polarity observation: {market.value}/{item.trading_date}")
+        by_day[item.trading_date] = dict(item.source_polarities)
+
+    recent_days = sorted(by_day)[-CALIBRATION_WINDOW_DAYS:]
+    calibrations: dict[str, tuple[CalibrationStatus, int, float | None]] = {}
+    for target in weights.peer_calibrated_platforms:
+        diffs: list[float] = []
+        for day in recent_days:
+            day_polarities = by_day[day]
+            if target not in day_polarities:
+                continue
+            peers = [
+                (platform, weight)
+                for platform, weight in weights.automatic
+                if platform != target and platform in day_polarities
+            ]
+            if not peers:
+                continue
+            peer_weighted = fmean(
+                (day_polarities[platform] for platform, _ in peers),
+                weights=(weight for _, weight in peers),
+            )
+            diffs.append(day_polarities[target] - peer_weighted)
+
+        if len(diffs) >= CALIBRATION_MIN_DAYS:
+            calibrations[target] = (CalibrationStatus.CALIBRATED, len(diffs), fmean(diffs))
+        else:
+            calibrations[target] = (CalibrationStatus.WARMUP_EXCLUDED, len(diffs), None)
+    return calibrations
+
 
 def _summarize_text(
     sector: Sector,
     posts: tuple[MarketPost, ...],
     scores: dict[MarketPost, PostSentiment],
     weights: MarketWeights,
+    calibrations: dict[str, tuple[CalibrationStatus, int, float | None]],
 ) -> TextEmotion:
     by_platform: dict[str, list[PostSentiment]] = {}
     states: list[EmotionState] = []
@@ -33,8 +96,44 @@ def _summarize_text(
             by_platform.setdefault(item.post.platform.lower(), []).append(score)
             states.append(score.emotion_state)
 
+    raw_polarities = {
+        platform: fmean(
+            (score.polarity for score in platform_scores),
+            weights=(post_engagement_weight(score.market_post.post) for score in platform_scores),
+        )
+        for platform, platform_scores in by_platform.items()
+    }
+
+    excluded = {
+        platform
+        for platform, (status, _, _) in calibrations.items()
+        if status is CalibrationStatus.WARMUP_EXCLUDED
+    }
+    used_polarities = dict(raw_polarities)
+    calibration_records: list[PlatformCalibration] = []
+    for platform in weights.peer_calibrated_platforms:
+        status, window_days, offset = calibrations[platform]
+        raw_value = raw_polarities.get(platform)
+        calibrated_value = None
+        if status is CalibrationStatus.CALIBRATED and offset is not None and raw_value is not None:
+            calibrated_value = max(-1.0, min(1.0, raw_value - offset))
+            used_polarities[platform] = calibrated_value
+        calibration_records.append(
+            PlatformCalibration(
+                platform=platform,
+                status=status,
+                window_days=window_days,
+                offset_polarity=offset,
+                offset_points=(offset * 50.0 if offset is not None else None),
+                raw_polarity=raw_value,
+                calibrated_polarity=calibrated_value,
+            )
+        )
+
     automatic = tuple(
-        (platform, weight) for platform, weight in weights.automatic if platform in by_platform
+        (platform, weight)
+        for platform, weight in weights.automatic
+        if platform in by_platform and platform not in excluded
     )
     xhs_scored = "xhs" in by_platform
     automatic_total = fsum(weight for _, weight in automatic)
@@ -53,15 +152,11 @@ def _summarize_text(
 
     index = None
     if effective:
-        platform_polarities = [
-            fmean(
-                (score.polarity for score in by_platform[platform]),
-                weights=(post_engagement_weight(score.market_post.post) for score in by_platform[platform]),
-            )
-            for platform, _ in effective
-        ]
-        polarity = fmean(platform_polarities, weights=(weight for _, weight in effective))
-        index = (max(-1.0, min(1.0, polarity)) + 1.0) * 50.0
+        weighted_polarity = fmean(
+            (used_polarities[platform] for platform, _ in effective),
+            weights=(weight for _, weight in effective),
+        )
+        index = polarity_to_index(weighted_polarity)
 
     count = len(states)
     return TextEmotion(
@@ -76,6 +171,8 @@ def _summarize_text(
             platform for platform, _ in weights.automatic if platform not in by_platform
         ),
         flags=flags,
+        source_polarities=tuple(sorted(raw_polarities.items())),
+        platform_calibrations=tuple(calibration_records),
     )
 
 
@@ -87,7 +184,11 @@ def _effective_sector(item: MarketPost, eligible_scores: dict[MarketPost, PostSe
 
 
 def aggregate_market_text(
-    audit: MarketSourceAudit, scores: tuple[PostSentiment, ...], weights: MarketWeights,
+    audit: MarketSourceAudit,
+    scores: tuple[PostSentiment, ...],
+    weights: MarketWeights,
+    *,
+    platform_history: tuple[PlatformPolarityObservation, ...] = (),
 ) -> MarketTextSnapshot:
     """Aggregate all eligible posts for the market and each exclusive style bucket."""
     if audit.market != weights.market:
@@ -105,13 +206,19 @@ def aggregate_market_text(
                 raise ValueError(f"Duplicate score for {item.post.platform}:{item.post.post_id}")
             eligible_scores[item] = score
 
-    buckets = (_summarize_text(Sector.BROAD_MARKET, audit.eligible_posts, eligible_scores, weights),)
+    trading_date = date.fromisoformat(audit.window.trading_date)
+    calibrations = compute_peer_calibrations(
+        audit.market, trading_date, audit.window.cutoff_at, weights, platform_history,
+    )
+
+    buckets = (_summarize_text(Sector.BROAD_MARKET, audit.eligible_posts, eligible_scores, weights, calibrations),)
     buckets += tuple(
         _summarize_text(
             sector,
             tuple(item for item in audit.eligible_posts if _effective_sector(item, eligible_scores) == sector),
             eligible_scores,
             weights,
+            calibrations,
         )
         for sector in Sector if sector != Sector.BROAD_MARKET
     )
