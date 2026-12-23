@@ -156,7 +156,7 @@ export PYTHONDONTWRITEBYTECODE=1
 .\.venv\Scripts\emotion-index.exe report --market US --session weekend
 ```
 
-- **DeepSeek 谷值门禁与降级**：读取 `DEEPSEEK_API_KEY` 与可选 `EMOTION_INDEX_DEEPSEEK_HOLIDAYS`（逗号分隔 ISO 日期）。北京时间工作日 `09:00–12:00` 与 `14:00–18:00` 默认拦截付费请求，可在谷值窗口重跑或显式传入 `--allow-peak`。API 不可用或重试 2 次后失败时自动回退至 `bilingual_lexicon_v1` 并标注 `DEGRADED_LEXICON`。
+- **DeepSeek 谷值门禁与降级**：读取 `DEEPSEEK_API_KEY` 与可选 `EMOTION_INDEX_DEEPSEEK_HOLIDAYS`（逗号分隔 ISO 日期，追加至内置年度中国法定节假日表；已内置 2027 年 18 个法定节假日工作日）。北京时间工作日 `09:00–12:00` 与 `14:00–18:00` 默认拦截付费请求，可在谷值窗口重跑或显式传入 `--allow-peak`。API 不可用或重试 2 次后失败时自动回退至 `bilingual_lexicon_v1` 并标注 `DEGRADED_LEXICON`。
 - **预路由、去重与双分层配额**：先按 [`configs/sector_keywords.json`](configs/sector_keywords.json) 与标的映射预路由板块，再按同平台归一化文本指纹折叠转载并共享缓存分数。可通过 `EMOTION_INDEX_DAILY_LIMIT` 或 `--daily-limit` 覆盖默认配额，板块保底槽位随之缩放。剩余名额按平台有效权重分配，`submitted_texts` 记录实际送审文本数。
 - **交易日报**：`report` 在 `.runtime/artifacts/daily/` 下先写 `EMOTION_<market>_<YYYY-MM-DD>_close.html` 和交易日账本，再原子发布 `emotion_summary_<market>_<YYYY-MM-DD>.json`（`schema_version=2`）。报告的 `--capture-date` 使用交易所当地日期，可配合 `--cutoff-at` 和 `--window-start` 回放指定窗口。
 - **周日晚间开盘前瞻**：`capture` 和 `report` 支持 `--session weekend`，搭配 `--current-session` 时仅在交易所当地周日运行。周末采集仅抓取社交数据，报告展示文本极性和近 20 个交易日声量对照。HTML 与 JSON 使用 `_weekend` 后缀，交易日账本仅用于读取历史。

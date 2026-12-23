@@ -16,6 +16,7 @@ from typing import Callable, Iterator, Mapping
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from emotion_index.domain.holidays import default_market_holidays, is_market_trading_day, parse_holiday_dates
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import parse_utc_timestamp
 from emotion_index.domain.ticker_extractor import CnTickerExtractor, normalize_cn_symbol
@@ -122,15 +123,21 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def scheduled_session_date(market: Market, *, session: str = "close") -> date | None:
+def scheduled_session_date(
+    market: Market, *, session: str = "close", holidays: frozenset[date] | None = None,
+) -> date | None:
     if session not in REPORT_SESSIONS:
         raise ValueError("session must be close or weekend")
     day = market_local_date(market, utc_now())
     if session == "weekend":
         return day if day.weekday() == 6 else None
-    closures = os.environ.get(f"EMOTION_INDEX_{market.value}_MARKET_HOLIDAYS", "")
-    holidays = {date.fromisoformat(value.strip()) for value in closures.split(",") if value.strip()}
-    return day if day.weekday() < 5 and day not in holidays else None
+    if holidays is None:
+        env_name = f"EMOTION_INDEX_{market.value}_MARKET_HOLIDAYS"
+        extra = parse_holiday_dates(os.environ.get(env_name, ""), env_name)
+        effective_holidays = default_market_holidays(market) | extra
+    else:
+        effective_holidays = holidays
+    return day if is_market_trading_day(market, day, holidays=effective_holidays) else None
 
 
 @dataclass(frozen=True)

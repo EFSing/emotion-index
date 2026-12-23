@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
                                 help="Capture scope (default: all for close, social for weekend)")
     score_parser = subparsers.add_parser(
         "score", help="Score one market's frozen social posts as JSON",
-        epilog="Reads DEEPSEEK_API_KEY and optional EMOTION_INDEX_DEEPSEEK_HOLIDAYS (comma-separated ISO dates).",
+        epilog="Reads DEEPSEEK_API_KEY and optional EMOTION_INDEX_DEEPSEEK_HOLIDAYS (extra comma-separated ISO dates added to built-in statutory holidays).",
     )
     score_parser.add_argument("--market", choices=[market.value for market in Market], required=True)
     _scoring_options(score_parser, date_help="Capture date (default: latest UTC capture date for this market)")
