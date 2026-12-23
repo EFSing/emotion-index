@@ -27,6 +27,23 @@ USER_AGENT = "Mozilla/5.0 (compatible; emotion-index/1.0)"
 CODE6_RE = re.compile(r"^\d{6}$")
 SYMBOL_RE = re.compile(r"^(SH|SZ|BJ)(\d{6})$", re.IGNORECASE)
 
+DEFAULT_CN_INDICES: dict[str, str] = {
+    "SH000001": "上证指数",
+    "SZ399001": "深证成指",
+    "SZ399006": "创业板指",
+    "SH000300": "沪深300",
+    "SH000905": "中证500",
+    "SH000688": "科创50",
+    "SH000852": "中证1000",
+    "SH000016": "上证50",
+    "BJ899050": "北证50",
+    "SZ399005": "中小100",
+    "SZ399300": "沪深300",
+    "SZ399008": "中小300",
+    "SH000002": "A股指数",
+    "SH000985": "中证全指",
+}
+
 DEFAULT_CN_ALIASES: dict[str, str] = {
     "茅台": "SH600519",
     "宁王": "SZ300750",
@@ -171,7 +188,8 @@ def build_cn_stock_catalog(
     etfs = _fetch_sina_node(ETF_NODE, timeout=timeout, fetcher=fetcher, delay_seconds=delay_seconds)
     if len(stocks) < 4000 or len(etfs) < 200:
         raise ValueError(f"Insufficient CN catalog entries fetched: stocks={len(stocks)}, etfs={len(etfs)}")
-    all_codes = set(stocks) | set(etfs)
+    indices = dict(sorted(DEFAULT_CN_INDICES.items()))
+    all_codes = set(stocks) | set(etfs) | set(indices)
     aliases = {
         alias: code for alias, code in DEFAULT_CN_ALIASES.items()
         if code in all_codes
@@ -181,6 +199,7 @@ def build_cn_stock_catalog(
         "updated_at": timestamp.isoformat(),
         "stocks": stocks,
         "etfs": etfs,
+        "indices": indices,
         "aliases": aliases,
     }
 
@@ -206,11 +225,20 @@ def sync_cn_stock_catalog(
 @lru_cache(maxsize=4)
 def load_cn_stock_catalog(path: Path = CATALOG_PATH) -> dict:
     if not path.is_file():
-        return {"updated_at": None, "stocks": {}, "etfs": {}, "aliases": dict(DEFAULT_CN_ALIASES)}
+        return {
+            "updated_at": None,
+            "stocks": {},
+            "etfs": {},
+            "indices": dict(sorted(DEFAULT_CN_INDICES.items())),
+            "aliases": dict(DEFAULT_CN_ALIASES),
+        }
     data = json.loads(path.read_text(encoding="utf-8"))
+    merged_indices = dict(DEFAULT_CN_INDICES)
+    merged_indices.update(data.get("indices") or {})
     return {
         "updated_at": data.get("updated_at"),
         "stocks": dict(data.get("stocks") or {}),
         "etfs": dict(data.get("etfs") or {}),
+        "indices": dict(sorted(merged_indices.items())),
         "aliases": dict(data.get("aliases") or {}),
     }

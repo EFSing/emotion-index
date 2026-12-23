@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Iterable, Mapping, Sequence
+from typing import AbstractSet, Iterable, Mapping, Sequence
 
 from emotion_index.domain.catalog import US_TICKER_NAMES
 from emotion_index.domain.market import EmotionState, Market
@@ -16,11 +17,62 @@ BULLISH_TOP_LIMIT = 10
 BEARISH_TOP_LIMIT = 10
 CONTESTED_TOP_LIMIT = 5
 MAX_EVIDENCE_REASONS = 5
+MAX_TIER3_FALLBACK_REASONS = 2
 
 US_DUAL_CLASS_ALIASES: dict[str, str] = {
     "GOOG": "GOOGL",
     "BRK.A": "BRK.B",
 }
+
+_US_REASON_ALIASES: dict[str, tuple[str, ...]] = {
+    "NVDA": ("Nvidia", "英伟达"),
+    "AAPL": ("Apple", "苹果"),
+    "MSFT": ("Microsoft", "微软"),
+    "GOOGL": ("GOOG", "Google", "Alphabet", "谷歌"),
+    "META": ("Facebook", "脸书"),
+    "AMZN": ("Amazon", "亚马逊"),
+    "TSLA": ("Tesla", "特斯拉"),
+    "AVGO": ("Broadcom", "博通"),
+    "AMD": ("超威", "超微半导体"),
+    "QCOM": ("Qualcomm", "高通"),
+    "INTC": ("Intel", "英特尔"),
+    "MU": ("Micron", "美光"),
+    "TSM": ("TSMC", "台积电"),
+    "ASML": ("阿斯麦",),
+    "NFLX": ("Netflix", "奈飞"),
+    "ORCL": ("Oracle", "甲骨文"),
+    "PLTR": ("Palantir", "帕兰提尔"),
+    "MSTR": ("MicroStrategy", "Strategy", "微策略"),
+    "COIN": ("Coinbase",),
+    "HOOD": ("Robinhood", "罗宾汉"),
+    "BRK.B": ("BRK.A", "Berkshire", "伯克希尔"),
+    "BTC": ("BTC.X", "Bitcoin", "比特币"),
+    "ETH": ("ETH.X", "Ethereum", "以太坊"),
+    "SOL": ("SOL.X", "Solana", "索拉纳"),
+    "DOGE": ("DOGE.X", "Dogecoin", "狗狗币"),
+    "XRP": ("XRP.X", "Ripple", "瑞波币", "瑞波"),
+    "ADA": ("ADA.X", "Cardano", "艾达币"),
+    "LTC": ("LTC.X", "Litecoin", "莱特币"),
+    "BNB": ("BNB.X", "币安币"),
+    "AVAX": ("AVAX.X", "Avalanche", "雪崩协议"),
+    "SHIB": ("SHIB.X", "Shiba", "柴犬币"),
+    "BB": ("BlackBerry", "黑莓"),
+    "SPY": ("S&P 500", "S&P500", "标普500", "标普"),
+    "QQQ": ("Nasdaq", "纳斯达克", "纳指"),
+    "IWM": ("Russell 2000", "罗素2000"),
+    "DIA": ("Dow Jones", "道琼斯", "道指"),
+    "SMCI": ("Super Micro", "SuperMicro", "超微电脑"),
+    "CRWD": ("CrowdStrike",),
+    "PANW": ("Palo Alto", "派拓"),
+    "MRVL": ("Marvell", "迈威尔"),
+    "ARM": ("Arm",),
+}
+
+_US_NAME_SUFFIX_RE = re.compile(
+    r"(?:母公司\s*[AC]\s*类股|母公司|\s*[AB]\s*类股|\s*ETF|\s*交易所|\s*量子计算|\s*核电|\s*科技|\s*控股|\s*网络)$"
+)
+_CN_NAME_PREFIX_RE = re.compile(r"^(?:\*?ST|S\*ST|SST|XD|XR|DR|N|C)(?=\S)", re.IGNORECASE)
+_GENERIC_SHORT_STEMS = frozenset({"红利", "科技", "银行", "金融", "能源", "工业", "公用事业", "半导体", "医药", "消费"})
 
 _BULLISH_STATES = frozenset({EmotionState.EUPHORIA_FOMO, EmotionState.OPTIMISTIC})
 _BEARISH_STATES = frozenset({EmotionState.ANXIOUS, EmotionState.PANIC_CAPITULATION})
@@ -36,8 +88,10 @@ class ConsensusPostRecord:
     reason_short: str | None = None
 
 
-def canonicalize_consensus_ticker(market: Market, raw_ticker: str) -> tuple[str, str] | None:
-    """Return (canonical_ticker, display_code) with dual-class merging for US."""
+def canonicalize_consensus_ticker(
+    market: Market, raw_ticker: str, *, prefixed_codes: AbstractSet[str] = frozenset(),
+) -> tuple[str, str] | None:
+    """Return (canonical_ticker, display_code) normalizing US crypto/.X, dual-class, and CN symbols."""
     cleaned = raw_ticker.strip().upper()
     if not cleaned:
         return None
@@ -45,9 +99,35 @@ def canonicalize_consensus_ticker(market: Market, raw_ticker: str) -> tuple[str,
         canonical = normalize_cn_symbol(cleaned)
         if canonical is None:
             return None
-        return canonical, canonical[2:]
+        display_code = canonical if canonical in prefixed_codes else canonical[2:]
+        return canonical, display_code
+    if len(cleaned) > 2 and cleaned.endswith(".X"):
+        cleaned = cleaned[:-2]
     canonical = US_DUAL_CLASS_ALIASES.get(cleaned, cleaned)
     return canonical, canonical
+
+
+def _compute_cn_prefixed_codes(
+    records: Sequence[ConsensusPostRecord],
+    cn_names: Mapping[str, str] | None,
+    explicit_prefixed: AbstractSet[str] | None,
+) -> frozenset[str]:
+    result = set(explicit_prefixed or ())
+    by_digits: dict[str, set[str]] = {}
+    if cn_names:
+        for raw_code in cn_names:
+            norm = normalize_cn_symbol(raw_code)
+            if norm:
+                by_digits.setdefault(norm[2:], set()).add(norm)
+    for rec in records:
+        for raw_code in rec.tickers:
+            norm = normalize_cn_symbol(raw_code)
+            if norm:
+                by_digits.setdefault(norm[2:], set()).add(norm)
+    for codes in by_digits.values():
+        if len(codes) > 1:
+            result.update(codes)
+    return frozenset(result)
 
 
 def format_consensus_ratio(ratio: float) -> str:
@@ -99,6 +179,133 @@ def _resolve_ticker_sector(
     return "UNCLASSIFIED"
 
 
+def _ticker_match_terms(
+    market: Market,
+    canonical: str,
+    cn_names: Mapping[str, str] | None,
+    prefixed_codes: AbstractSet[str],
+) -> tuple[str, ...]:
+    terms: list[str] = [canonical]
+    if market is Market.US:
+        terms.append(f"${canonical}")
+        name = US_TICKER_NAMES.get(canonical, "")
+        if name and name != canonical:
+            terms.append(name)
+            stem = _US_NAME_SUFFIX_RE.sub("", name).strip()
+            if len(stem) >= 2 and stem not in _GENERIC_SHORT_STEMS:
+                terms.append(stem)
+        terms.extend(_US_REASON_ALIASES.get(canonical, ()))
+    else:
+        if len(canonical) == 8:
+            digits = canonical[2:]
+            terms.append(f"{digits}.{canonical[:2]}")
+            if canonical not in prefixed_codes:
+                terms.append(digits)
+        name = (cn_names or {}).get(canonical, "")
+        if name:
+            compact = "".join(name.split())
+            if compact:
+                terms.append(compact)
+                stripped = _CN_NAME_PREFIX_RE.sub("", compact)
+                if len(stripped) >= 2 and stripped not in _GENERIC_SHORT_STEMS:
+                    terms.append(stripped)
+    return tuple(dict.fromkeys(t for t in terms if t))
+
+
+def _text_mentions_term(text: str, lowered_text: str, term: str) -> bool:
+    if term.startswith("$"):
+        pattern = rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])"
+        return re.search(pattern, text, re.IGNORECASE) is not None
+    if term.isascii():
+        flags = 0 if len(term) <= 2 else re.IGNORECASE
+        pattern = rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])"
+        return re.search(pattern, text, flags) is not None
+    return term.casefold() in lowered_text
+
+
+def _text_mentions_ticker(
+    text: str,
+    lowered_text: str,
+    market: Market,
+    canonical: str,
+    cn_names: Mapping[str, str] | None,
+    prefixed_codes: AbstractSet[str],
+    cache: dict[str, tuple[str, ...]],
+) -> bool:
+    terms = cache.get(canonical)
+    if terms is None:
+        terms = _ticker_match_terms(market, canonical, cn_names, prefixed_codes)
+        cache[canonical] = terms
+    return any(_text_mentions_term(text, lowered_text, term) for term in terms)
+
+
+def _select_evidence_reasons(
+    market: Market,
+    target_ticker: str,
+    candidates: Sequence[tuple[float, str, bool, tuple[str, ...]]],
+    cn_names: Mapping[str, str] | None,
+    prefixed_codes: AbstractSet[str],
+    terms_cache: dict[str, tuple[str, ...]],
+) -> list[str]:
+    """Select representative reason_short values with 3-tier anti-cross-talk priority.
+
+    Tier 1: single-ticker posts (only mention the target ticker).
+    Tier 2: multi-ticker posts whose reason_short explicitly mentions the target ticker/name/alias.
+    Tier 3: multi-ticker posts whose reason_short mentions neither target nor any co-occurring ticker.
+    Posts whose reason_short mentions only other co-occurring tickers are filtered out.
+    """
+    tier1: list[tuple[float, str]] = []
+    tier2: list[tuple[float, str]] = []
+    tier3: list[tuple[float, str]] = []
+
+    for conf, text, is_single, other_tickers in candidates:
+        if is_single:
+            tier1.append((conf, text))
+            continue
+        lowered = text.casefold()
+        if _text_mentions_ticker(text, lowered, market, target_ticker, cn_names, prefixed_codes, terms_cache):
+            tier2.append((conf, text))
+            continue
+        mentions_other = any(
+            _text_mentions_ticker(text, lowered, market, other, cn_names, prefixed_codes, terms_cache)
+            for other in other_tickers
+        )
+        if mentions_other:
+            continue
+        tier3.append((conf, text))
+
+    selected: list[str] = []
+    seen_texts: set[str] = set()
+
+    for pool, limit in (
+        (tier1, MAX_EVIDENCE_REASONS),
+        (tier2, MAX_EVIDENCE_REASONS),
+    ):
+        for _, text in sorted(pool, key=lambda r: (-r[0], r[1])):
+            if len(selected) >= limit:
+                break
+            norm = " ".join(text.split())
+            if not norm or norm in seen_texts:
+                continue
+            seen_texts.add(norm)
+            selected.append(norm)
+
+    if len(selected) < MAX_EVIDENCE_REASONS:
+        tier3_cap = min(MAX_TIER3_FALLBACK_REASONS, MAX_EVIDENCE_REASONS - len(selected))
+        added_tier3 = 0
+        for _, text in sorted(tier3, key=lambda r: (-r[0], r[1])):
+            if added_tier3 >= tier3_cap:
+                break
+            norm = " ".join(text.split())
+            if not norm or norm in seen_texts:
+                continue
+            seen_texts.add(norm)
+            selected.append(norm)
+            added_tier3 += 1
+
+    return selected
+
+
 def build_bull_bear_consensus(
     market: Market,
     records: Iterable[ConsensusPostRecord],
@@ -107,6 +314,7 @@ def build_bull_bear_consensus(
     window_days: int = DEFAULT_WINDOW_TRADING_DAYS,
     sector_map: Mapping[str, str] | None = None,
     cn_names: Mapping[str, str] | None = None,
+    cn_prefixed_codes: AbstractSet[str] | None = None,
     attributions: Mapping[str, str] | None = None,
     attribution_source: str = "NONE",
 ) -> tuple[dict, list[dict]]:
@@ -118,6 +326,10 @@ def build_bull_bear_consensus(
     available_days = sorted({rec.trading_date for rec in all_records})
     selected_days = available_days[-window_days:] if window_days > 0 else []
     selected_day_set = set(selected_days)
+    prefixed_codes = (
+        _compute_cn_prefixed_codes(all_records, cn_names, cn_prefixed_codes)
+        if market is Market.CN else frozenset()
+    )
 
     # Cross-channel deduplication by content_hash within the selected trading-day window
     deduped: dict[str, dict] = {}
@@ -127,7 +339,7 @@ def build_bull_bear_consensus(
         canonical_pairs: list[tuple[str, str]] = []
         seen_in_rec: set[str] = set()
         for raw_t in rec.tickers:
-            pair = canonicalize_consensus_ticker(market, raw_t)
+            pair = canonicalize_consensus_ticker(market, raw_t, prefixed_codes=prefixed_codes)
             if pair is None or pair[0] in seen_in_rec:
                 continue
             seen_in_rec.add(pair[0])
@@ -177,6 +389,10 @@ def build_bull_bear_consensus(
         if is_bull or is_bear:
             directional_posts += 1
 
+        ticker_keys = tuple(entry["tickers"].keys())
+        is_single = len(ticker_keys) == 1
+        reason_text = reason.strip() if isinstance(reason, str) and reason.strip() else None
+
         for canonical, display_code in entry["tickers"].items():
             bucket = stats.get(canonical)
             if bucket is None:
@@ -195,14 +411,15 @@ def build_bull_bear_consensus(
             bucket["total_mentions"] += 1
             if is_scored:
                 bucket["scored_count"] += 1
+                other_tickers = () if is_single else tuple(t for t in ticker_keys if t != canonical)
                 if is_bull:
                     bucket["bullish_count"] += 1
-                    if isinstance(reason, str) and reason.strip():
-                        bucket["bull_reasons"].append((conf, reason.strip()))
+                    if reason_text is not None:
+                        bucket["bull_reasons"].append((conf, reason_text, is_single, other_tickers))
                 elif is_bear:
                     bucket["bearish_count"] += 1
-                    if isinstance(reason, str) and reason.strip():
-                        bucket["bear_reasons"].append((conf, reason.strip()))
+                    if reason_text is not None:
+                        bucket["bear_reasons"].append((conf, reason_text, is_single, other_tickers))
                 elif is_neutral:
                     bucket["neutral_count"] += 1
 
@@ -210,6 +427,7 @@ def build_bull_bear_consensus(
     bearish_candidates: list[dict] = []
     contested_candidates: list[dict] = []
     evidence_by_ticker: dict[str, tuple[str, list[str]]] = {}
+    terms_cache: dict[str, tuple[str, ...]] = {}
 
     for canonical, bucket in stats.items():
         directional = bucket["bullish_count"] + bucket["bearish_count"]
@@ -234,15 +452,15 @@ def build_bull_bear_consensus(
             "bear_pct": round(bear_ratio * 100, 1),
         }
         if bull_ratio >= CONSENSUS_THRESHOLD:
-            top_reasons = [
-                text for _, text in sorted(bucket["bull_reasons"], key=lambda r: (-r[0], r[1]))[:MAX_EVIDENCE_REASONS]
-            ]
+            top_reasons = _select_evidence_reasons(
+                market, canonical, bucket["bull_reasons"], cn_names, prefixed_codes, terms_cache,
+            )
             evidence_by_ticker[canonical] = ("BULLISH", top_reasons)
             bullish_candidates.append({**base_row, "ratio_display": format_consensus_ratio(bull_ratio)})
         elif bear_ratio >= CONSENSUS_THRESHOLD:
-            top_reasons = [
-                text for _, text in sorted(bucket["bear_reasons"], key=lambda r: (-r[0], r[1]))[:MAX_EVIDENCE_REASONS]
-            ]
+            top_reasons = _select_evidence_reasons(
+                market, canonical, bucket["bear_reasons"], cn_names, prefixed_codes, terms_cache,
+            )
             evidence_by_ticker[canonical] = ("BEARISH", top_reasons)
             bearish_candidates.append({**base_row, "ratio_display": format_consensus_ratio(bear_ratio)})
         elif 0.40 < bull_ratio < 0.60:

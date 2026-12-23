@@ -10,10 +10,17 @@ _CN_PREFIX_CODE = re.compile(r"(?<![A-Za-z0-9])(SH|SZ|BJ)(\d{6})(?![0-9])", re.I
 _CN_SUFFIX_CODE = re.compile(r"(?<![0-9.])(\d{6})\.(SH|SZ|BJ)(?![A-Za-z0-9])", re.IGNORECASE)
 _CN_DOLLAR_CODE = re.compile(r"\$(?:(SH|SZ|BJ))?(\d{6})(?:\.(SH|SZ|BJ))?\$?", re.IGNORECASE)
 _CN_BARE_CODE = re.compile(r"(?<![0-9.\-/:])(\d{6})(?![0-9.\-/:])")
-_CN_CODE_UNIT_FOLLOW = re.compile(r"^\s*(?:年|月|日|号|时|分|秒|亿|万|千|百|元|块|点|股|手|倍|%|％)")
+_CN_CODE_UNIT_FOLLOW = re.compile(r"^\s*(?:年|月|日|号|时|分|秒|亿|万|千|百|元|块|点(?!位)|股|手|倍|%|％)")
 _CN_NAME_PREFIX = re.compile(r"^(?:\*?ST|S\*ST|SST|XD|XR|DR|N|C)(?=\S)", re.IGNORECASE)
 
 # Generic 2-char (or common) terms that must never match as standalone stock names.
+CN_BARE_CODE_DISAMBIGUATION_KEYWORDS: dict[str, dict[str, tuple[str, ...]]] = {
+    "000001": {
+        "SH000001": ("上证", "沪指", "大盘", "指数", "点位", "沪市"),
+        "SZ000001": ("平安", "银行"),
+    },
+}
+
 CN_GENERIC_TERM_BLACKLIST: frozenset[str] = frozenset({
     "中国", "东方", "平安", "发展", "科技", "能源", "动力", "国际", "金融", "集团",
     "股份", "创新", "智能", "未来", "大众", "太阳", "长城", "上海", "北京", "深圳",
@@ -41,6 +48,7 @@ CN_GENERIC_TERM_BLACKLIST: frozenset[str] = frozenset({
     "红星", "金星", "火星", "水星", "木星", "土星", "北斗", "银河", "宇宙", "海洋",
     "森林", "草原", "山河", "大地", "春风", "秋风", "东风", "西风", "南风", "北风",
     "万通", "亿通", "百川", "千方", "万里", "千里", "百强", "十强", "龙头", "先锋",
+    "和科",
 })
 
 # US $CASHTAG extraction (relaxed beyond preset symbols, guarded by stopwords)
@@ -106,22 +114,30 @@ def _strip_cn_name_prefix(name: str) -> str:
 
 
 class CnTickerExtractor:
-    """Trie-based pure-memory extractor for A-share & ETF codes, names, and aliases."""
+    """Trie-based pure-memory extractor for A-share, ETF, and index codes, names, and aliases."""
 
-    __slots__ = ("_code6_to_canonical", "_valid_canonical", "_trie", "_names_by_canonical")
+    __slots__ = (
+        "_code6_to_canonicals",
+        "_valid_canonical",
+        "_trie",
+        "_names_by_canonical",
+        "_index_codes",
+        "_prefixed_display_codes",
+    )
 
     def __init__(self, catalog: Mapping[str, object]) -> None:
         stocks = catalog.get("stocks") if isinstance(catalog.get("stocks"), Mapping) else {}
         etfs = catalog.get("etfs") if isinstance(catalog.get("etfs"), Mapping) else {}
+        indices = catalog.get("indices") if isinstance(catalog.get("indices"), Mapping) else {}
         aliases = catalog.get("aliases") if isinstance(catalog.get("aliases"), Mapping) else {}
 
-        self._code6_to_canonical: dict[str, str] = {}
+        code6_map: dict[str, list[str]] = {}
         self._valid_canonical: set[str] = set()
         self._names_by_canonical: dict[str, str] = {}
+        self._index_codes: set[str] = set()
         term_to_code: dict[str, str] = {}
 
-        # Load stocks first, then ETFs
-        for source in (stocks, etfs):
+        def _register(source: Mapping[object, object], *, is_index: bool = False) -> None:
             for raw_code, raw_name in source.items():
                 if not isinstance(raw_code, str) or not isinstance(raw_name, str):
                     continue
@@ -129,13 +145,22 @@ class CnTickerExtractor:
                 if canonical is None:
                     continue
                 self._valid_canonical.add(canonical)
-                self._code6_to_canonical[canonical[2:]] = canonical
+                if is_index:
+                    self._index_codes.add(canonical)
+                bucket = code6_map.setdefault(canonical[2:], [])
+                if canonical not in bucket:
+                    bucket.append(canonical)
                 clean_name = "".join(raw_name.split())
                 if clean_name:
                     self._names_by_canonical[canonical] = clean_name
                     for candidate in (clean_name, _strip_cn_name_prefix(clean_name)):
                         if self._is_indexable_name(candidate):
                             term_to_code.setdefault(candidate.casefold(), canonical)
+
+        # Load stocks first, then ETFs, then indices (keeping all colliding 6-digit codes)
+        _register(stocks)
+        _register(etfs)
+        _register(indices, is_index=True)
 
         # Curated high-frequency aliases (override or add)
         for alias, raw_code in aliases.items():
@@ -148,8 +173,21 @@ class CnTickerExtractor:
             if clean_alias in CN_GENERIC_TERM_BLACKLIST:
                 continue
             self._valid_canonical.add(canonical)
-            self._code6_to_canonical.setdefault(canonical[2:], canonical)
+            bucket = code6_map.setdefault(canonical[2:], [])
+            if canonical not in bucket:
+                bucket.append(canonical)
             term_to_code[clean_alias.casefold()] = canonical
+
+        self._code6_to_canonicals: dict[str, tuple[str, ...]] = {
+            digits: tuple(codes) for digits, codes in code6_map.items()
+        }
+        colliding = {
+            code
+            for codes in self._code6_to_canonicals.values()
+            if len(codes) > 1
+            for code in codes
+        }
+        self._prefixed_display_codes: frozenset[str] = frozenset(self._index_codes | colliding)
 
         # Build compact nested-dict Trie for O(len(text)) longest-match scanning
         trie: dict[str, object] = {}
@@ -181,26 +219,73 @@ class CnTickerExtractor:
     def name_for(self, canonical_code: str) -> str | None:
         return self._names_by_canonical.get(canonical_code)
 
+    @property
+    def prefixed_display_codes(self) -> frozenset[str]:
+        return self._prefixed_display_codes
+
+    def _resolve_bare_code6(self, digits: str, text: str, start: int, end: int) -> str | None:
+        candidates = self._code6_to_canonicals.get(digits)
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+
+        configured = CN_BARE_CODE_DISAMBIGUATION_KEYWORDS.get(digits, {})
+        hints: dict[str, tuple[str, ...]] = {}
+        for code in candidates:
+            terms: list[str] = list(configured.get(code, ()))
+            name = self._names_by_canonical.get(code, "")
+            if name:
+                for cand in (name, _strip_cn_name_prefix(name)):
+                    if cand and len(cand) >= 2:
+                        terms.append(cand.casefold())
+            hints[code] = tuple(dict.fromkeys(terms))
+
+        def _match_candidates(scope: str) -> list[str]:
+            lowered = scope.casefold()
+            return [
+                code for code in candidates
+                if any(term in lowered for term in hints[code])
+            ]
+
+        tight_scope = text[max(0, start - 10):min(len(text), end + 10)]
+        tight_hits = _match_candidates(tight_scope)
+        if len(tight_hits) == 1:
+            return tight_hits[0]
+        if len(tight_hits) > 1:
+            return None
+
+        full_hits = _match_candidates(text)
+        if len(full_hits) == 1:
+            return full_hits[0]
+        return None
+
     def extract(self, text: str) -> tuple[str, ...]:
-        """Extract canonical CN stock/ETF codes (SH600519/SZ300750/BJ920xxx) from text."""
+        """Extract canonical CN stock/ETF/index codes (SH600519/SZ300750/BJ899050) from text."""
         if not text:
             return ()
         found: list[str] = []
         seen: set[str] = set()
+        consumed_spans: list[tuple[int, int]] = []
 
         def add(code: str | None) -> None:
             if code and code not in seen:
                 seen.add(code)
                 found.append(code)
 
+        def overlaps_consumed(start: int, end: int) -> bool:
+            return any(start < c_end and end > c_start for c_start, c_end in consumed_spans)
+
         # 1. Prefixed codes: SH600519 / SZ300750 / BJ920001
         for m in _CN_PREFIX_CODE.finditer(text):
+            consumed_spans.append(m.span())
             candidate = f"{m.group(1).upper()}{m.group(2)}"
             if not self._valid_canonical or candidate in self._valid_canonical:
                 add(candidate)
 
         # 2. Suffixed codes: 600519.SH / 300750.SZ
         for m in _CN_SUFFIX_CODE.finditer(text):
+            consumed_spans.append(m.span())
             candidate = f"{m.group(2).upper()}{m.group(1)}"
             if not self._valid_canonical or candidate in self._valid_canonical:
                 add(candidate)
@@ -208,26 +293,28 @@ class CnTickerExtractor:
         # 3. Dollar-wrapped codes: $SH600519$ / $600519$
         if "$" in text:
             for m in _CN_DOLLAR_CODE.finditer(text):
+                if overlaps_consumed(m.start(), m.end()):
+                    continue
+                consumed_spans.append(m.span())
                 prefix = (m.group(1) or m.group(3) or "").upper()
                 digits = m.group(2)
                 if prefix:
                     candidate = f"{prefix}{digits}"
                     if not self._valid_canonical or candidate in self._valid_canonical:
                         add(candidate)
-                elif digits in self._code6_to_canonical:
-                    add(self._code6_to_canonical[digits])
+                else:
+                    add(self._resolve_bare_code6(digits, text, m.start(), m.end()))
 
-        # 4. Standalone 6-digit codes validated against catalog and non-date/unit context
-        if self._code6_to_canonical:
+        # 4. Standalone 6-digit codes validated against catalog, disambiguated on collisions
+        if self._code6_to_canonicals:
             for m in _CN_BARE_CODE.finditer(text):
-                digits = m.group(1)
-                canonical = self._code6_to_canonical.get(digits)
-                if canonical is None:
+                if overlaps_consumed(m.start(), m.end()):
                     continue
                 tail = text[m.end():m.end() + 4]
                 if _CN_CODE_UNIT_FOLLOW.match(tail):
                     continue
-                add(canonical)
+                digits = m.group(1)
+                add(self._resolve_bare_code6(digits, text, m.start(), m.end()))
 
         # 5. Trie scan for official short names and aliases (longest-match-first)
         if self._trie:
