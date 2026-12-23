@@ -8,6 +8,7 @@ from emotion_index.integrations.file_lock import file_lock
 from emotion_index.integrations.frozen_posts import load_market_config
 from emotion_index.integrations.pages_publish import SitePublication, pages_settings, publish_pages, validate_site_bundle
 from emotion_index.integrations.site_store import load_site_inputs, write_site_bundle
+from emotion_index.reporting.site_assets import FAVICON_SVG
 from emotion_index.reporting.site_html import render_site_html
 from emotion_index.research.site_projection import build_public_site_summary, build_site_view_model
 
@@ -48,10 +49,11 @@ def publish_site(
         )
         html = render_site_html(view_model)
         summary = build_public_site_summary(view_model)
-        write_site_bundle(html_path, summary_path, validate_site_bundle(html, summary))
+        write_site_bundle(html_path, summary_path, validate_site_bundle(html, summary), favicon_svg=FAVICON_SVG)
         publication = None
         if push or dry_run:
             publication = publish_pages(
-                html, summary, remote_url=remote, branch=target_branch, ssh_command=ssh_command, dry_run=dry_run,
+                html, summary, remote_url=remote, branch=target_branch, ssh_command=ssh_command,
+                dry_run=dry_run, favicon_svg=FAVICON_SVG,
             )
     return SiteBuildResult(html_path, summary_path, inputs.invalid_summary_count, publication)

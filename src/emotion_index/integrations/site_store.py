@@ -61,9 +61,16 @@ def load_site_inputs(runtime: Path) -> SiteInputs:
     )
 
 
-def write_site_bundle(output: Path, summary_output: Path, bundle: tuple[bytes, bytes]) -> None:
+def write_site_bundle(
+    output: Path, summary_output: Path, bundle: tuple[bytes, bytes], *, favicon_svg: str | None = None,
+) -> None:
     if output.resolve() == summary_output.resolve():
         raise ValueError("站点 HTML 与 JSON 摘要必须写入不同文件。")
     html_bytes, summary_bytes = bundle
     atomic_replace_bytes(output, html_bytes)
     atomic_replace_bytes(summary_output, summary_bytes)
+    if favicon_svg is not None:
+        favicon_path = output.parent / "favicon.svg"
+        if favicon_path.resolve() in {output.resolve(), summary_output.resolve()}:
+            raise ValueError("站点 favicon.svg 路径不得与 HTML 或摘要文件冲突。")
+        atomic_replace_bytes(favicon_path, favicon_svg.encode("utf-8"))

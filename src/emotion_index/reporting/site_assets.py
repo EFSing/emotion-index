@@ -2,6 +2,34 @@
 
 PLOTLY_CDN_URL = "https://cdn.plot.ly/plotly-2.35.2.min.js"
 
+# 32x32 高对比度圆角深石板蓝徽章 + 红蓝双色多空情绪脉搏曲线（16x16 标签页下依然清晰锐利）
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">'
+    '<defs>'
+    '<linearGradient id="p" x1="0%" y1="100%" x2="100%" y2="0%">'
+    '<stop offset="0%" stop-color="#38bdf8"/>'
+    '<stop offset="48%" stop-color="#2dd4bf"/>'
+    '<stop offset="100%" stop-color="#f87171"/>'
+    '</linearGradient>'
+    '</defs>'
+    '<rect x="1" y="1" width="30" height="30" rx="7.5" fill="#0f172a" stroke="#334155" stroke-width="1"/>'
+    '<line x1="6" y1="16" x2="26" y2="16" stroke="#475569" stroke-width="1.4" stroke-linecap="round"/>'
+    '<path d="M6.5 21L12 13L16.5 18.5L24.5 9.5" fill="none" stroke="url(#p)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>'
+    '<circle cx="6.5" cy="21" r="2.6" fill="#38bdf8"/>'
+    '<circle cx="24.5" cy="9.5" r="3.1" fill="#ef4444" stroke="#f8fafc" stroke-width="1.2"/>'
+    '</svg>'
+)
+
+FAVICON_DATA_URI = (
+    "data:image/svg+xml,"
+    + FAVICON_SVG.replace("%", "%25")
+    .replace("#", "%23")
+    .replace("<", "%3C")
+    .replace(">", "%3E")
+    .replace('"', "'")
+    .replace(" ", "%20")
+)
+
 SITE_CSS = """
 :root {
   color-scheme: light;
@@ -1263,13 +1291,7 @@ main {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
-  align-items: start;
-  min-width: 0;
-}
-.consensus-right-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  align-items: stretch;
   min-width: 0;
 }
 .consensus-col {
@@ -1278,6 +1300,8 @@ main {
   border-radius: var(--radius-md);
   padding: 12px 14px;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 .consensus-col-bull {
   border-top: 2.5px solid #dc2626;
@@ -1286,7 +1310,28 @@ main {
   border-top: 2.5px solid #1d4ed8;
 }
 .consensus-col-contested {
+  margin-top: 14px;
+  width: 100%;
   border-top: 2.5px solid #64748b;
+}
+.consensus-col-contested.is-empty {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 9px 14px;
+  background: var(--surface-subtle);
+  border-top-color: #94a3b8;
+}
+.consensus-col-contested.is-empty .consensus-col-head {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+.consensus-contested-empty-text {
+  font-size: 0.78rem;
+  color: var(--muted);
 }
 .consensus-col-head {
   display: flex;
@@ -1350,13 +1395,21 @@ main {
   color: #475569;
   border: 1px solid #cbd5e1;
 }
-.consensus-list,
-.contested-list {
+.consensus-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
+}
+.contested-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  min-width: 0;
 }
 .consensus-item {
   padding: 8px 0;
@@ -1456,41 +1509,54 @@ main {
   overflow-wrap: anywhere;
 }
 .contested-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
   display: flex;
-  align-items: center;
+  flex-direction: column;
   justify-content: space-between;
-  gap: 8px 12px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 7px;
   min-width: 0;
+  transition: border-color 0.14s ease;
 }
-.contested-item:last-child {
-  border-bottom: 0;
-  padding-bottom: 2px;
+.contested-item:hover {
+  border-color: #cbd5e1;
 }
 .contested-right {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-  flex: 0 0 auto;
-  white-space: nowrap;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
 }
 .contested-readout {
-  font-size: 0.74rem;
+  font-size: 0.78rem;
   font-weight: 700;
   color: var(--muted);
+  white-space: nowrap;
 }
 .contested-readout .is-bull { color: #b91c1c; }
 .contested-readout .is-bear { color: #1d4ed8; }
 .contested-bar {
   display: flex;
-  width: 84px;
-  height: 5px;
+  width: 100%;
+  height: 6px;
   border-radius: 999px;
   overflow: clip;
   background: #e2e8f0;
   gap: 1px;
+}
+.contested-list.is-single .contested-item {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+}
+.contested-list.is-single .contested-right {
+  flex: 0 0 260px;
+  max-width: 52%;
+  align-items: flex-end;
 }
 .contested-seg {
   display: block;
@@ -1970,6 +2036,9 @@ footer strong {
   .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .contested-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 820px) {
@@ -1980,6 +2049,12 @@ footer strong {
     grid-template-columns: minmax(0, 1fr);
   }
   .consensus-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .contested-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .contested-list.is-single {
     grid-template-columns: minmax(0, 1fr);
   }
   .health-stats {
@@ -2072,12 +2147,47 @@ footer strong {
   .consensus-col {
     padding: 11px 11px;
   }
+  .consensus-col-contested.is-empty {
+    padding: 9px 11px;
+  }
   .consensus-reason {
     padding-left: 28px;
     font-size: 0.74rem;
   }
+  .contested-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    margin-top: 0;
+  }
+  .contested-item,
+  .contested-list.is-single .contested-item {
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    border-radius: 0;
+    padding: 8px 0;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 10px;
+  }
+  .contested-item:last-child {
+    border-bottom: 0;
+    padding-bottom: 2px;
+  }
+  .contested-right,
+  .contested-list.is-single .contested-right {
+    flex: 0 0 auto;
+    max-width: none;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .contested-readout {
+    font-size: 0.74rem;
+  }
   .contested-bar {
-    width: 72px;
+    width: 76px;
+    height: 5px;
   }
   .chart-panel {
     padding: 10px 6px 4px;
@@ -2473,9 +2583,23 @@ document.addEventListener('DOMContentLoaded', () => {
     const bearBody = bearTop.length
       ? `<ol class="consensus-list">${bearTop.map((item, i) => renderConsensusRow(item, i + 1, 'bear')).join('')}</ol>`
       : `<div class="consensus-col-empty">本期无 ≥${thresholdPct}% 集中看空标的</div>`;
-    const contestedBody = contestedTop.length
-      ? `<ul class="contested-list">${contestedTop.map((item) => renderContestedRow(item)).join('')}</ul>`
-      : '<div class="consensus-col-empty is-compact">本期无高热度显著分歧标的</div>';
+    const contestedListCls = contestedTop.length === 1 ? 'contested-list is-single' : 'contested-list';
+    const contestedSection = contestedTop.length
+      ? `
+      <div class="consensus-col consensus-col-contested">
+        <div class="consensus-col-head">
+          <div class="consensus-col-title"><span class="consensus-dot is-contested"></span><span>热度高、分歧大</span><span class="consensus-col-en">High-Buzz Contested</span></div>
+          <span class="consensus-count-pill is-contested">候选关注</span>
+        </div>
+        <ul class="${contestedListCls}">${contestedTop.map((item) => renderContestedRow(item)).join('')}</ul>
+      </div>`
+      : `
+      <div class="consensus-col consensus-col-contested is-empty">
+        <div class="consensus-col-head">
+          <div class="consensus-col-title"><span class="consensus-dot is-contested"></span><span>热度高、分歧大</span><span class="consensus-col-en">High-Buzz Contested</span></div>
+        </div>
+        <span class="consensus-contested-empty-text">本期无高热度显著分歧标的</span>
+      </div>`;
 
     return `
       ${metaBar}
@@ -2487,23 +2611,15 @@ document.addEventListener('DOMContentLoaded', () => {
           </div>
           ${bullBody}
         </div>
-        <div class="consensus-right-stack">
-          <div class="consensus-col consensus-col-bear">
-            <div class="consensus-col-head">
-              <div class="consensus-col-title"><span class="consensus-dot is-bear"></span><span>集中看空</span><span class="consensus-col-en">Bearish Consensus</span></div>
-              <span class="consensus-count-pill is-bear tabular">${bearQual} 只达标</span>
-            </div>
-            ${bearBody}
+        <div class="consensus-col consensus-col-bear">
+          <div class="consensus-col-head">
+            <div class="consensus-col-title"><span class="consensus-dot is-bear"></span><span>集中看空</span><span class="consensus-col-en">Bearish Consensus</span></div>
+            <span class="consensus-count-pill is-bear tabular">${bearQual} 只达标</span>
           </div>
-          <div class="consensus-col consensus-col-contested">
-            <div class="consensus-col-head">
-              <div class="consensus-col-title"><span class="consensus-dot is-contested"></span><span>热度高、分歧大</span><span class="consensus-col-en">High-Buzz Contested</span></div>
-              <span class="consensus-count-pill is-contested">候选关注</span>
-            </div>
-            ${contestedBody}
-          </div>
+          ${bearBody}
         </div>
       </div>
+      ${contestedSection}
       ${transparency}
       ${footnote}
     `;
