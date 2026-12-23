@@ -93,7 +93,8 @@ def _build_summary(
     audit_json = json.dumps({"scoring": scoring_audit, "anchor": anchor_audit, "apewisdom_heat": heat}, allow_nan=False)
     summary = daily_summary(snapshot, history, audit_json, capture_flags)
     summary["bull_bear_consensus"] = _build_consensus_payload(
-        runtime, market, day.isoformat(), scored.audit.eligible_posts, scored.sentiments, allow_peak=allow_peak,
+        runtime, market, day.isoformat(), scored.audit.eligible_posts,
+        (*scored.sentiments, *scored.consensus_sentiments), allow_peak=allow_peak,
     )
     if session == "weekend":
         summary["provenance"] = POINT_IN_TIME

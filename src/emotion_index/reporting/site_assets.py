@@ -2445,7 +2445,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="dir-bar-wrap">
         <div class="dir-bar-head">
           <span class="dir-bar-label">日频多空分布</span>
-          <span class="dir-sample-meta"><span class="dir-sample-n tabular">n=${scoredInt.toLocaleString('en-US')}</span>${lowWarn}</span>
+          <span class="dir-sample-meta"><span class="dir-sample-n tabular">${scoredInt.toLocaleString('en-US')} 帖</span>${lowWarn}</span>
         </div>
         <div class="dir-bar-track" role="img" aria-label="看多 ${Math.round(b * 100)}%、中性 ${Math.round(n * 100)}%、看空 ${Math.round(s * 100)}%">
           ${segs.join('')}
@@ -2492,7 +2492,7 @@ document.addEventListener('DOMContentLoaded', () => {
           </div>
           <div class="consensus-stat">
             <span class="consensus-ratio tabular">${esc(consensusRatioText(item, side))}</span>
-            <span class="consensus-n tabular">n=${fmtInt(item.directional_count)}</span>
+            <span class="consensus-n tabular">${fmtInt(item.directional_count)} 帖</span>
           </div>
         </div>
         ${reasonHtml}
@@ -2521,7 +2521,7 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   const renderConsensusBlock = (snap) => {
-    const footnote = '<p class="consensus-footnote">基于全市场社区观点与动态热股通道统计（独立于主情绪指数），占比仅反映社区样本共识，不构成投资建议。</p>';
+    const footnote = '<p class="consensus-footnote">基于全市场社区观点与动态热股通道统计（独立于主情绪指数），按统计置信度排序，避免小样本虚高；占比仅反映社区样本共识，不构成投资建议。</p>';
     const raw = snap && snap.bull_bear_consensus;
     if (!raw || typeof raw !== 'object') {
       return `
@@ -2536,7 +2536,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const bearTop = Array.isArray(raw.bearish_top) ? raw.bearish_top.slice(0, 10) : [];
     const contestedTop = Array.isArray(raw.contested_top) ? raw.contested_top.slice(0, 5) : [];
     const thresholdPct = Math.round((isNum(raw.consensus_threshold) ? raw.consensus_threshold : 0.6) * 100);
-    const minPosts = isNum(raw.min_directional_posts) ? Math.round(raw.min_directional_posts) : 5;
+    const minPosts = isNum(raw.min_directional_posts) ? Math.round(raw.min_directional_posts) : 15;
     const winDays = isNum(raw.window_trading_days) ? Math.round(raw.window_trading_days) : 0;
     const bullQual = isNum(raw.bullish_qualified_count) ? Math.round(raw.bullish_qualified_count) : bullTop.length;
     const bearQual = isNum(raw.bearish_qualified_count) ? Math.round(raw.bearish_qualified_count) : bearTop.length;
@@ -2553,7 +2553,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <div class="consensus-meta">
         <span class="micro-tag is-accent tabular">${esc(rangeLabel)}</span>
         <span class="micro-tag tabular">共识阈值 ≥ ${thresholdPct}%</span>
-        <span class="micro-tag tabular">观点门槛 ≥ ${minPosts} 条</span>
+        <span class="micro-tag tabular">观点门槛 ≥ ${minPosts} 帖</span>
       </div>
     `;
     const transparency = `
@@ -2569,7 +2569,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ${metaBar}
         <div class="consensus-empty">
           <div class="consensus-empty-title">本期暂无达标多空共识标的（样本积累中）</div>
-          <div class="consensus-empty-sub">当前滚动窗口内尚无有效多空观点 ≥ ${minPosts} 条的标的。</div>
+          <div class="consensus-empty-sub">当前滚动窗口内尚无有效多空观点 ≥ ${minPosts} 帖的标的。</div>
         </div>
         ${transparency}
         ${footnote}

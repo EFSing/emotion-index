@@ -295,6 +295,9 @@ def _consensus_row(raw_item: object, *, include_ratio_display: bool) -> dict | N
         "bear_pct": bear_pct,
     }
     if include_ratio_display:
+        wilson_lower = _number(row.get("wilson_lower"), 0, 1)
+        if wilson_lower is not None:
+            projected["wilson_lower"] = wilson_lower
         ratio_display = _safe_public_str(row.get("ratio_display"), max_len=16)
         if ratio_display is not None:
             projected["ratio_display"] = ratio_display
@@ -316,7 +319,7 @@ def _bull_bear_consensus(raw: Mapping) -> dict | None:
         "window_end": _date(raw.get("window_end")),
         "window_trading_days": window_trading_days,
         "consensus_threshold": _number(raw.get("consensus_threshold"), 0, 1) or 0.60,
-        "min_directional_posts": _count(raw.get("min_directional_posts")) or 5,
+        "min_directional_posts": _count(raw.get("min_directional_posts")) or 15,
         "sampled_posts": sampled_posts,
         "scored_posts": scored_posts,
         "directional_posts": directional_posts,

@@ -33,6 +33,7 @@ class ResearchExportTests(unittest.TestCase):
         self.runtime = Path(self.enterContext(TemporaryDirectory(dir=temporary_root)))
         self.cache_path = self.runtime / "cache/llm_scores.sqlite"
         self.enterContext(patch("socket.create_connection", side_effect=AssertionError("Unexpected network")))
+        self.enterContext(patch.dict("os.environ", {"EMOTION_INDEX_DYNAMIC_SCORING_BUDGET": "0"}))
         for module in ("research_export", "scoring", "daily_report"):
             self.enterContext(patch(f"emotion_index.app.{module}.utc_now", return_value=NOW))
         self.network = self.enterContext(patch(

@@ -742,11 +742,13 @@ class SiteHtmlRenderTests(unittest.TestCase):
         self.assertIn("看多", us_panel)
         self.assertIn("中性", us_panel)
         self.assertIn("看空", us_panel)
-        self.assertIn("n=20", us_sectors_html)
-        self.assertIn("n=8", us_sectors_html)
-        # TECH_GROWTH has n=20 (no warning), DEFENSIVE_DIVIDEND has n=0 (hidden), other 2 have n=8 (warned)
+        self.assertIn("20 帖", us_sectors_html)
+        self.assertIn("8 帖", us_sectors_html)
+        self.assertNotIn("n=20", us_sectors_html)
+        self.assertNotIn("n=8", us_sectors_html)
+        # TECH_GROWTH has 20 帖 (no warning), DEFENSIVE_DIVIDEND has 0 (hidden), other 2 have 8 帖 (warned)
         self.assertEqual(us_sectors_html.count("dir-sample-warn"), 2)
-        self.assertNotIn("n=0", us_sectors_html)
+        self.assertNotIn(">0 帖<", us_sectors_html)
 
         # 3) Module placement order: sectors -> consensus -> apewisdom (US) -> platforms
         self.assertLess(us_panel.index('id="sectors-grid-us"'), us_panel.index('id="consensus-wrap-us"'))
@@ -761,13 +763,27 @@ class SiteHtmlRenderTests(unittest.TestCase):
         us_cons = us_panel.split('id="consensus-wrap-us"', 1)[1].split("</section>", 1)[0]
         for expected in (
             "2026-12-01 — 2026-12-04（4 个交易日）",
-            "共识阈值 ≥ 60%", "观点门槛 ≥ 5 条", "TOP 10", "1 只达标", "候选关注",
-            "谷歌母公司 A 类股", "GOOGL", "&gt; 95%", "云业务增速超预期叠加AI变现改善",
-            "英特尔", "INTC", "80%", "特斯拉", "TSLA", "52% 多", "48% 空",
+            "共识阈值 ≥ 60%", "观点门槛 ≥ 5 帖", "TOP 10", "1 只达标", "候选关注",
+            "谷歌母公司 A 类股", "GOOGL", "&gt; 95%", "20 帖", "云业务增速超预期叠加AI变现改善",
+            "英特尔", "INTC", "80%", "10 帖", "特斯拉", "TSLA", "52% 多", "48% 空",
             "1.2万", "1,820", "1,140",
             "基于全市场社区观点与动态热股通道统计（独立于主情绪指数）",
+            "按统计置信度排序，避免小样本虚高",
         ):
             self.assertIn(expected, us_cons)
+        self.assertNotIn("n=20", us_cons)
+        self.assertNotIn("n=10", us_cons)
+        self.assertNotIn("观点门槛 ≥ 5 条", us_cons)
+
+        # Verify default min_directional_posts=15 renders "观点门槛 ≥ 15 帖" when omitted
+        us_default_min = {
+            **us_close,
+            "bull_bear_consensus": {
+                k: v for k, v in us_close["bull_bear_consensus"].items() if k != "min_directional_posts"
+            },
+        }
+        default_min_html = render_site_html(view([us_default_min], []))
+        self.assertIn("观点门槛 ≥ 15 帖", default_min_html)
         # DTE has no Chinese name, so must NOT render duplicate "DTE DTE"
         self.assertNotIn('consensus-name">DTE</span><span class="consensus-code tabular">DTE</span>', us_cons)
         # Contested band sits full-width AFTER consensus-grid and BEFORE consensus-transparency
