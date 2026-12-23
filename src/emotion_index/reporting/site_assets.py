@@ -387,6 +387,22 @@ main {
   color: #b91c1c;
   border-color: #fecaca;
 }
+.micro-tag.is-broad {
+  background: var(--accent-soft);
+  color: #115e59;
+  border-color: #ccfbf1;
+}
+.micro-tag.is-sector {
+  background: #f1f5f9;
+  color: #1e293b;
+  border-color: #cbd5e1;
+}
+.micro-tag.is-unclassified {
+  background: #f8fafc;
+  color: #64748b;
+  border-color: #e2e8f0;
+  font-weight: 550;
+}
 .code-pill {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.68rem;
@@ -1136,6 +1152,403 @@ main {
   font-weight: 600;
 }
 
+/* 日频多空占比条（全站统一：红看多 / 灰中性 / 蓝看空） */
+.dir-bar-wrap {
+  margin-top: 2px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.dir-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.dir-bar-label {
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.dir-sample-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.dir-sample-n {
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.dir-sample-warn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 0.65rem;
+  font-weight: 650;
+  line-height: 1.5;
+  background: #fffbeb;
+  color: #92400e;
+  border: 1px solid #fde68a;
+  white-space: nowrap;
+}
+.dir-bar-track {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: clip;
+  background: #f1f5f9;
+  gap: 1px;
+}
+.dir-seg {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+}
+.dir-seg.is-bull { background: #dc2626; }
+.dir-seg.is-neut { background: #cbd5e1; }
+.dir-seg.is-bear { background: #1d4ed8; }
+.dir-bar-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px 6px;
+  font-size: 0.7rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.dir-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.dir-stat strong {
+  color: var(--text);
+  font-weight: 700;
+}
+.dir-stat.is-bull strong { color: #b91c1c; }
+.dir-stat.is-bear strong { color: #1d4ed8; }
+.dir-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dir-stat.is-bull .dir-dot { background: #dc2626; }
+.dir-stat.is-neut .dir-dot { background: #94a3b8; }
+.dir-stat.is-bear .dir-dot { background: #1d4ed8; }
+.dir-sep {
+  color: #cbd5e1;
+  font-weight: 700;
+}
+
+/* 近 5 日情绪多空共识榜 */
+.consensus-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-bottom: 12px;
+}
+.consensus-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.consensus-right-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.consensus-col {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.consensus-col-bull {
+  border-top: 2.5px solid #dc2626;
+}
+.consensus-col-bear {
+  border-top: 2.5px solid #1d4ed8;
+}
+.consensus-col-contested {
+  border-top: 2.5px solid #64748b;
+}
+.consensus-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-bottom: 9px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.consensus-col-title {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.9rem;
+  font-weight: 750;
+  color: var(--text);
+  min-width: 0;
+}
+.consensus-col-en {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+.consensus-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  align-self: center;
+}
+.consensus-dot.is-bull { background: #dc2626; }
+.consensus-dot.is-bear { background: #1d4ed8; }
+.consensus-dot.is-contested {
+  background: linear-gradient(90deg, #dc2626 50%, #1d4ed8 50%);
+}
+.consensus-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.consensus-count-pill.is-bull {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+.consensus-count-pill.is-bear {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+.consensus-count-pill.is-contested {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+.consensus-list,
+.contested-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.consensus-item {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.consensus-item:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+.consensus-item-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 10px;
+  min-width: 0;
+}
+.consensus-item-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.consensus-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #64748b;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.consensus-item.is-bull .consensus-rank.is-top {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+.consensus-item.is-bear .consensus-rank.is-top {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #bfdbfe;
+}
+.consensus-name-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-width: 0;
+  line-height: 1.4;
+}
+.consensus-name {
+  font-size: 0.87rem;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.consensus-code {
+  font-size: 0.73rem;
+  font-weight: 550;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.consensus-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+.consensus-ratio {
+  font-size: 0.96rem;
+  font-weight: 800;
+}
+.consensus-item.is-bull .consensus-ratio { color: #b91c1c; }
+.consensus-item.is-bear .consensus-ratio { color: #1d4ed8; }
+.consensus-n {
+  font-size: 0.68rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.consensus-reason {
+  padding-left: 30px;
+  font-size: 0.76rem;
+  color: #64748b;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.contested-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+.contested-item:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+.contested-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.contested-readout {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+.contested-readout .is-bull { color: #b91c1c; }
+.contested-readout .is-bear { color: #1d4ed8; }
+.contested-bar {
+  display: flex;
+  width: 84px;
+  height: 5px;
+  border-radius: 999px;
+  overflow: clip;
+  background: #e2e8f0;
+  gap: 1px;
+}
+.contested-seg {
+  display: block;
+  height: 100%;
+}
+.contested-seg.is-bull { background: #dc2626; }
+.contested-seg.is-bear { background: #1d4ed8; }
+.consensus-col-empty {
+  padding: 18px 10px;
+  text-align: center;
+  font-size: 0.78rem;
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px dashed var(--border);
+}
+.consensus-col-empty.is-compact {
+  padding: 10px;
+}
+.consensus-empty {
+  padding: 22px 16px;
+  text-align: center;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px dashed var(--border);
+  color: var(--muted);
+}
+.consensus-empty-title {
+  font-size: 0.86rem;
+  font-weight: 650;
+  color: var(--text-body);
+}
+.consensus-empty-sub {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.consensus-transparency {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.consensus-transparency strong {
+  color: var(--text-body);
+  font-weight: 700;
+}
+.consensus-footnote {
+  margin-top: 8px;
+  font-size: 0.72rem;
+  color: #64748b;
+  line-height: 1.5;
+}
+
 /* 图表容器、区间切换、读数步进条与移动端防误触 */
 .charts-stack {
   display: flex;
@@ -1566,6 +1979,9 @@ footer strong {
   .grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
+  .consensus-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .health-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1652,6 +2068,16 @@ footer strong {
   }
   .sector-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .consensus-col {
+    padding: 11px 11px;
+  }
+  .consensus-reason {
+    padding-left: 28px;
+    font-size: 0.74rem;
+  }
+  .contested-bar {
+    width: 72px;
   }
   .chart-panel {
     padding: 10px 6px 4px;
@@ -1863,6 +2289,225 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   const fmtPct = (v, digits = 1) => (isNum(v) ? `${(v * 100).toFixed(digits)}%` : '—');
   const fmtInt = (v) => (isNum(v) ? Math.round(v).toLocaleString('en-US') : '—');
+  const fmtZhCount = (v) => {
+    if (!isNum(v)) return '—';
+    const n = Number(v);
+    if (Math.abs(n) >= 1e12) return `${(n / 1e12).toFixed(2).replace(/\.?0+$/, '')}万亿`;
+    if (Math.abs(n) >= 1e8) return `${(n / 1e8).toFixed(2).replace(/\.?0+$/, '')}亿`;
+    if (Math.abs(n) >= 1e4) return `${(n / 1e4).toFixed(1).replace(/\.?0+$/, '')}万`;
+    return Math.round(n).toLocaleString('en-US');
+  };
+
+  const sectorTagHtml = (secCode) => {
+    const code = secCode === null || secCode === undefined ? '' : String(secCode).trim();
+    if (code === 'BROAD_MARKET') return '<span class="micro-tag is-broad">大盘宽基</span>';
+    if (Object.prototype.hasOwnProperty.call(SECTOR_LABELS, code)) {
+      return `<span class="micro-tag is-sector">${esc(SECTOR_LABELS[code])}</span>`;
+    }
+    return '<span class="micro-tag is-unclassified">其他/未归类</span>';
+  };
+
+  const renderDirectionBar = (breakdown, showSampleBadge) => {
+    if (!breakdown || typeof breakdown !== 'object') return '';
+    const scored = breakdown.scored_count;
+    if (!isNum(scored) || Math.round(scored) <= 0) return '';
+    const rBull = breakdown.bullish_ratio;
+    const rNeut = breakdown.neutral_ratio;
+    const rBear = breakdown.bearish_ratio;
+    if (!isNum(rBull) || !isNum(rNeut) || !isNum(rBear)) return '';
+    const b = Math.max(0, Math.min(1, rBull));
+    const n = Math.max(0, Math.min(1, rNeut));
+    const s = Math.max(0, Math.min(1, rBear));
+    const total = b + n + s;
+    if (total <= 0) return '';
+    const wb = (b / total) * 100;
+    const wn = (n / total) * 100;
+    const ws = (s / total) * 100;
+    const scoredInt = Math.round(scored);
+    const lowWarn = showSampleBadge && scoredInt < 15
+      ? '<span class="dir-sample-warn">样本偏少</span>'
+      : '';
+    const segs = [];
+    if (wb > 0) segs.push(`<span class="dir-seg is-bull" style="width:${wb.toFixed(2)}%"></span>`);
+    if (wn > 0) segs.push(`<span class="dir-seg is-neut" style="width:${wn.toFixed(2)}%"></span>`);
+    if (ws > 0) segs.push(`<span class="dir-seg is-bear" style="width:${ws.toFixed(2)}%"></span>`);
+    return `
+      <div class="dir-bar-wrap">
+        <div class="dir-bar-head">
+          <span class="dir-bar-label">日频多空分布</span>
+          <span class="dir-sample-meta"><span class="dir-sample-n tabular">n=${scoredInt.toLocaleString('en-US')}</span>${lowWarn}</span>
+        </div>
+        <div class="dir-bar-track" role="img" aria-label="看多 ${Math.round(b * 100)}%、中性 ${Math.round(n * 100)}%、看空 ${Math.round(s * 100)}%">
+          ${segs.join('')}
+        </div>
+        <div class="dir-bar-readout">
+          <span class="dir-stat is-bull"><i class="dir-dot"></i>看多 <strong>${Math.round(b * 100)}%</strong></span>
+          <span class="dir-sep">·</span>
+          <span class="dir-stat is-neut"><i class="dir-dot"></i>中性 <strong>${Math.round(n * 100)}%</strong></span>
+          <span class="dir-sep">·</span>
+          <span class="dir-stat is-bear"><i class="dir-dot"></i>看空 <strong>${Math.round(s * 100)}%</strong></span>
+        </div>
+      </div>
+    `;
+  };
+
+  const consensusNameHtml = (item) => {
+    const code = String(item.display_code || item.ticker || '').trim();
+    const name = String(item.name || '').trim();
+    if (name && name !== code) {
+      return `<span class="consensus-name">${esc(name)}</span><span class="consensus-code tabular">${esc(code)}</span>`;
+    }
+    return `<span class="consensus-name tabular">${esc(code || name)}</span>`;
+  };
+
+  const consensusRatioText = (item, side) => {
+    if (typeof item.ratio_display === 'string' && item.ratio_display.trim()) {
+      return item.ratio_display.trim();
+    }
+    const r = side === 'bull' ? item.bull_ratio : item.bear_ratio;
+    if (!isNum(r)) return '—';
+    return r > 0.95 ? '> 95%' : `${Math.round(r * 100)}%`;
+  };
+
+  const renderConsensusRow = (item, rank, side) => {
+    const rankCls = rank <= 3 ? 'consensus-rank is-top' : 'consensus-rank';
+    const reason = typeof item.reason === 'string' ? item.reason.trim() : '';
+    const reasonHtml = reason ? `<div class="consensus-reason">${esc(reason)}</div>` : '';
+    return `
+      <li class="consensus-item is-${side}">
+        <div class="consensus-item-top">
+          <div class="consensus-item-left">
+            <span class="${rankCls} tabular">${rank}</span>
+            <div class="consensus-name-wrap">${consensusNameHtml(item)}</div>
+          </div>
+          <div class="consensus-stat">
+            <span class="consensus-ratio tabular">${esc(consensusRatioText(item, side))}</span>
+            <span class="consensus-n tabular">n=${fmtInt(item.directional_count)}</span>
+          </div>
+        </div>
+        ${reasonHtml}
+      </li>
+    `;
+  };
+
+  const renderContestedRow = (item) => {
+    const bullPct = isNum(item.bull_pct) ? item.bull_pct : 50;
+    const bearPct = isNum(item.bear_pct) ? item.bear_pct : Math.max(0, 100 - bullPct);
+    const total = bullPct + bearPct;
+    const wb = total > 0 ? (bullPct / total) * 100 : 50;
+    const ws = Math.max(0, 100 - wb);
+    return `
+      <li class="contested-item">
+        <div class="consensus-name-wrap">${consensusNameHtml(item)}</div>
+        <div class="contested-right">
+          <span class="contested-readout tabular"><span class="is-bull">${Math.round(bullPct)}% 多</span> / <span class="is-bear">${Math.round(bearPct)}% 空</span></span>
+          <div class="contested-bar">
+            <span class="contested-seg is-bull" style="width:${wb.toFixed(1)}%"></span>
+            <span class="contested-seg is-bear" style="width:${ws.toFixed(1)}%"></span>
+          </div>
+        </div>
+      </li>
+    `;
+  };
+
+  const renderConsensusBlock = (snap) => {
+    const footnote = '<p class="consensus-footnote">基于全市场社区观点与动态热股通道统计（独立于主情绪指数），占比仅反映社区样本共识，不构成投资建议。</p>';
+    const raw = snap && snap.bull_bear_consensus;
+    if (!raw || typeof raw !== 'object') {
+      return `
+        <div class="consensus-empty">
+          <div class="consensus-empty-title">本期暂无达标多空共识标的（样本积累中）</div>
+          <div class="consensus-empty-sub">该历史快照未包含近 5 日多空共识统计。</div>
+        </div>
+        ${footnote}
+      `;
+    }
+    const bullTop = Array.isArray(raw.bullish_top) ? raw.bullish_top.slice(0, 10) : [];
+    const bearTop = Array.isArray(raw.bearish_top) ? raw.bearish_top.slice(0, 10) : [];
+    const contestedTop = Array.isArray(raw.contested_top) ? raw.contested_top.slice(0, 5) : [];
+    const thresholdPct = Math.round((isNum(raw.consensus_threshold) ? raw.consensus_threshold : 0.6) * 100);
+    const minPosts = isNum(raw.min_directional_posts) ? Math.round(raw.min_directional_posts) : 5;
+    const winDays = isNum(raw.window_trading_days) ? Math.round(raw.window_trading_days) : 0;
+    const bullQual = isNum(raw.bullish_qualified_count) ? Math.round(raw.bullish_qualified_count) : bullTop.length;
+    const bearQual = isNum(raw.bearish_qualified_count) ? Math.round(raw.bearish_qualified_count) : bearTop.length;
+
+    let rangeLabel = '滚动观察窗积累中';
+    if (raw.window_start && raw.window_end) {
+      const suffix = winDays > 0 && winDays < 5 ? `（${winDays} 个交易日）` : '';
+      rangeLabel = `${raw.window_start} — ${raw.window_end}${suffix}`;
+    } else if (winDays > 0) {
+      rangeLabel = `近 ${winDays} 个交易日`;
+    }
+
+    const metaBar = `
+      <div class="consensus-meta">
+        <span class="micro-tag is-accent tabular">${esc(rangeLabel)}</span>
+        <span class="micro-tag tabular">共识阈值 ≥ ${thresholdPct}%</span>
+        <span class="micro-tag tabular">观点门槛 ≥ ${minPosts} 条</span>
+      </div>
+    `;
+    const transparency = `
+      <div class="consensus-transparency tabular">
+        近 5 日抽样有效帖 <strong>${fmtZhCount(raw.sampled_posts)}</strong> 篇 ·
+        入模打分 <strong>${fmtZhCount(raw.scored_posts)}</strong> 篇 ·
+        有效多空观点 <strong>${fmtZhCount(raw.directional_posts)}</strong> 篇
+      </div>
+    `;
+
+    if (!bullTop.length && !bearTop.length && !contestedTop.length) {
+      return `
+        ${metaBar}
+        <div class="consensus-empty">
+          <div class="consensus-empty-title">本期暂无达标多空共识标的（样本积累中）</div>
+          <div class="consensus-empty-sub">当前滚动窗口内尚无有效多空观点 ≥ ${minPosts} 条的标的。</div>
+        </div>
+        ${transparency}
+        ${footnote}
+      `;
+    }
+
+    const bullBadge = bullQual > 10 ? 'TOP 10' : `${bullQual} 只达标`;
+    const bullBody = bullTop.length
+      ? `<ol class="consensus-list">${bullTop.map((item, i) => renderConsensusRow(item, i + 1, 'bull')).join('')}</ol>`
+      : `<div class="consensus-col-empty">本期无 ≥${thresholdPct}% 集中看多标的</div>`;
+    const bearBody = bearTop.length
+      ? `<ol class="consensus-list">${bearTop.map((item, i) => renderConsensusRow(item, i + 1, 'bear')).join('')}</ol>`
+      : `<div class="consensus-col-empty">本期无 ≥${thresholdPct}% 集中看空标的</div>`;
+    const contestedBody = contestedTop.length
+      ? `<ul class="contested-list">${contestedTop.map((item) => renderContestedRow(item)).join('')}</ul>`
+      : '<div class="consensus-col-empty is-compact">本期无高热度显著分歧标的</div>';
+
+    return `
+      ${metaBar}
+      <div class="consensus-grid">
+        <div class="consensus-col consensus-col-bull">
+          <div class="consensus-col-head">
+            <div class="consensus-col-title"><span class="consensus-dot is-bull"></span><span>集中看多</span><span class="consensus-col-en">Bullish Consensus</span></div>
+            <span class="consensus-count-pill is-bull tabular">${esc(bullBadge)}</span>
+          </div>
+          ${bullBody}
+        </div>
+        <div class="consensus-right-stack">
+          <div class="consensus-col consensus-col-bear">
+            <div class="consensus-col-head">
+              <div class="consensus-col-title"><span class="consensus-dot is-bear"></span><span>集中看空</span><span class="consensus-col-en">Bearish Consensus</span></div>
+              <span class="consensus-count-pill is-bear tabular">${bearQual} 只达标</span>
+            </div>
+            ${bearBody}
+          </div>
+          <div class="consensus-col consensus-col-contested">
+            <div class="consensus-col-head">
+              <div class="consensus-col-title"><span class="consensus-dot is-contested"></span><span>热度高、分歧大</span><span class="consensus-col-en">High-Buzz Contested</span></div>
+              <span class="consensus-count-pill is-contested">候选关注</span>
+            </div>
+            ${contestedBody}
+          </div>
+        </div>
+      </div>
+      ${transparency}
+      ${footnote}
+    `;
+  };
 
   const fmtBeijingTime = (iso) => {
     if (!iso || typeof iso !== 'string') return '—';
@@ -2057,6 +2702,7 @@ document.addEventListener('DOMContentLoaded', () => {
               <span>狂热帖 ${fmtPct(snap.euphoria_ratio)}</span>
               <span>恐慌帖 ${fmtPct(snap.panic_ratio)}</span>
             </div>
+            ${renderDirectionBar(snap.direction_breakdown, false)}
           </div>
           <div class="explainer ${textBand.cls}">
             <p><span class="exp-tag exp-tag-what">看什么</span><span class="exp-text">各平台加权语义情绪分，直接反映市场参与者的主观冷热。</span></p>
@@ -2143,6 +2789,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="sector-metric-cell"><div class="sector-metric-k">有效帖数</div><div class="sector-metric-v">${fmtInt(sec.post_count)}</div></div>
                 <div class="sector-metric-cell"><div class="sector-metric-k">狂热 / 恐慌</div><div class="sector-metric-v">${fmtPct(sec.euphoria_ratio, 0)} / ${fmtPct(sec.panic_ratio, 0)}</div></div>
               </div>
+              ${renderDirectionBar(sec.direction_breakdown, true)}
               <div class="sector-tickers"><span>代表标的：</span>${tickers}</div>
             </div>
             <div class="explainer ${b.cls}">
@@ -2152,6 +2799,12 @@ document.addEventListener('DOMContentLoaded', () => {
           </article>
         `;
       }).join('');
+    }
+
+    // 近 5 日情绪多空共识榜（US / CN 对称）
+    const consensusEl = document.getElementById(`consensus-wrap-${mk}`);
+    if (consensusEl) {
+      consensusEl.innerHTML = renderConsensusBlock(snap);
     }
 
     // 平台权重表 + 盘面锚明细条
@@ -2221,7 +2874,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const rankNote = isNum(rankDelta) && rankDelta !== 0
             ? `<span class="td-sub">${rankDelta > 0 ? `▲ +${rankDelta}` : `▼ ${rankDelta}`} (24h)</span>`
             : '';
-          const secLabel = item.sector === 'BROAD_MARKET' ? '大盘宽基' : (SECTOR_LABELS[item.sector] || '—');
+          const secTag = sectorTagHtml(item.sector);
           const chg = isNum(item.mentions_change_24h)
             ? `<span class="td-sub">${fmtSigned(item.mentions_change_24h * 100, '%')}</span>`
             : '';
@@ -2230,7 +2883,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <tr>
               <td data-label="排名" class="num"><div class="td-val"><span class="td-title">#${fmtInt(item.rank)}</span>${rankNote}</div></td>
               <td data-label="标的"><div class="td-val"><span class="td-title">${esc(item.ticker)}</span><span class="td-sub">${esc(subName)}</span></div></td>
-              <td data-label="风格归属"><div class="td-val"><span class="micro-tag">${esc(secLabel)}</span></div></td>
+              <td data-label="风格归属"><div class="td-val">${secTag}</div></td>
               <td data-label="提及次数" class="num"><div class="td-val"><span class="td-title">${fmtInt(item.mentions)}</span>${chg}</div></td>
               <td data-label="点赞数" class="num"><div class="td-val">${fmtInt(item.upvotes)}</div></td>
             </tr>
