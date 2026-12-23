@@ -195,6 +195,7 @@ def pages_settings() -> tuple[str | None, str | None]:
 def publish_pages(
     html_text: str, summary_payload: dict, *, remote_url: str | None = None, branch: str = "gh-pages",
     ssh_command: str | None = None, message: str = "Publish emotion index dashboard", dry_run: bool = False,
+    favicon_svg: str | None = None,
 ) -> SitePublication:
     """Build a clean parentless commit in a temporary repository and optionally push it."""
     if (not branch or branch.startswith(("-", "refs/")) or branch.casefold() in {"main", "master", "head"}
@@ -205,6 +206,15 @@ def publish_pages(
     ref = f"refs/heads/{branch}"
     destination = None if dry_run else _remote_destination(remote_url)
     html_bytes, summary_bytes = validate_site_bundle(html_text, summary_payload)
+    entries = list(zip(_FILES, (html_bytes, b"", summary_bytes), strict=True))
+    if favicon_svg is not None:
+        if not isinstance(favicon_svg, str) or not favicon_svg.strip():
+            raise PagesPublishError("站点 favicon.svg 不能为空。")
+        env_secrets = (value for key, value in os.environ.items() if _SENSITIVE_ENV_NAME.search(key))
+        secrets = tuple({value.strip() for value in env_secrets if len(value.strip()) >= 8})
+        _scan_text(favicon_svg, secrets)
+        entries.append(("favicon.svg", favicon_svg.encode("utf-8")))
+    published_files = tuple(name for name, _ in entries)
     with TemporaryDirectory(prefix="emotion-index-pages-") as directory:
         work = Path(directory)
         configured_ssh = os.environ.get("EMOTION_INDEX_PAGES_SSH_COMMAND") or os.environ.get("GIT_SSH_COMMAND")
@@ -216,7 +226,7 @@ def publish_pages(
         )
         _git(work, environment, "校验 Pages 发布分支", "check-ref-format", ref)
         _git(work, environment, "初始化隔离仓库", "init", "--quiet", "--template=")
-        for filename, content in zip(_FILES, (html_bytes, b"", summary_bytes), strict=True):
+        for filename, content in entries:
             (work / filename).write_bytes(content)
             blob = _git(work, environment, "写入静态文件", "hash-object", "-w", "--no-filters", "--", filename)
             _git(work, environment, "暂存静态文件", "update-index", "--add", "--cacheinfo", "100644", blob, filename)
@@ -237,4 +247,4 @@ def publish_pages(
                 work, environment, "推送 Pages 静态分支",
                 "push", "--force", "--", destination, f"HEAD:{ref}", timeout=120,
             )
-        return SitePublication(commit, branch, _FILES, destination is not None)
+        return SitePublication(commit, branch, published_files, destination is not None)

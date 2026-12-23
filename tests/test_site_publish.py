@@ -22,6 +22,7 @@ from emotion_index.integrations.gdrive_sync import sync_to_gdrive
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.pages_publish import PagesPublishError, publish_pages, validate_site_bundle
 from emotion_index.integrations.site_store import load_site_inputs
+from emotion_index.reporting.site_assets import FAVICON_DATA_URI, FAVICON_SVG, SITE_JS
 from emotion_index.reporting.site_html import render_site_html
 from emotion_index.research.site_projection import build_public_site_summary, build_site_view_model
 
@@ -338,7 +339,7 @@ class SiteIntegrationTests(unittest.TestCase):
             model = view([summary("US", CLOSE, score=score)])
             html, public = render_site_html(model), build_public_site_summary(model)
             with patch.dict(os.environ, {"GIT_DIR": str(remote), "GIT_INDEX_FILE": str(self.root / "unused")}):
-                published = publish_pages(html, public, remote_url=str(remote))
+                published = publish_pages(html, public, remote_url=str(remote), favicon_svg=FAVICON_SVG)
             self.assertTrue(published.pushed)
             self.assertNotEqual(published.commit, prior)
             prior = published.commit
@@ -350,12 +351,14 @@ class SiteIntegrationTests(unittest.TestCase):
             names = subprocess.check_output(
                 [*git, "ls-tree", "--name-only", ref], text=True, timeout=15,
             ).splitlines()
-            self.assertEqual(set(names), {"index.html", ".nojekyll", "dashboard-summary.json"})
+            self.assertEqual(set(names), {"index.html", ".nojekyll", "dashboard-summary.json", "favicon.svg"})
             approved_html, approved_json = validate_site_bundle(html, public)
             self.assertEqual(subprocess.check_output([*git, "show", f"{ref}:index.html"], timeout=15), approved_html)
             self.assertEqual(subprocess.check_output([*git, "show", f"{ref}:dashboard-summary.json"], timeout=15),
                              approved_json)
             self.assertEqual(subprocess.check_output([*git, "show", f"{ref}:.nojekyll"], timeout=15), b"")
+            self.assertEqual(subprocess.check_output([*git, "show", f"{ref}:favicon.svg"], timeout=15),
+                             FAVICON_SVG.encode("utf-8"))
         self.assertFalse((self.root / "unused").exists())
 
     def test_pages_rejects_unsafe_destinations_and_hides_push_error(self):
@@ -717,6 +720,12 @@ class SiteHtmlRenderTests(unittest.TestCase):
         ids = self._collect_ids(rendered)
         self.assertEqual(len(ids), len(set(ids)), f"Duplicate DOM IDs found: {ids}")
 
+        # 0) Inline SVG favicon in <head>
+        head_html = rendered.split("</head>", 1)[0]
+        self.assertIn(f'<link rel="icon" type="image/svg+xml" href="{FAVICON_DATA_URI}">', head_html)
+        self.assertNotIn("consensus-right-stack", rendered)
+        self.assertNotIn("consensus-right-stack", SITE_JS)
+
         # 1) ApeWisdom sector tags: GOOG -> 科技成长, DTE/ASTS -> 其他/未归类, VOO -> 大盘宽基
         ape_section = rendered.split('id="apewisdom-wrap-us"', 1)[1].split("</section>", 1)[0]
         self.assertIn("科技成长", ape_section)
@@ -761,12 +770,20 @@ class SiteHtmlRenderTests(unittest.TestCase):
             self.assertIn(expected, us_cons)
         # DTE has no Chinese name, so must NOT render duplicate "DTE DTE"
         self.assertNotIn('consensus-name">DTE</span><span class="consensus-code tabular">DTE</span>', us_cons)
+        # Contested band sits full-width AFTER consensus-grid and BEFORE consensus-transparency
+        self.assertLess(us_cons.index("consensus-grid"), us_cons.index("consensus-col-contested"))
+        self.assertLess(us_cons.index("consensus-col-contested"), us_cons.index("consensus-transparency"))
+        us_grid_inner = us_cons.split('<div class="consensus-grid">', 1)[1].split("consensus-col-contested", 1)[0]
+        self.assertIn("consensus-col-bull", us_grid_inner)
+        self.assertIn("consensus-col-bear", us_grid_inner)
+        self.assertIn("contested-list is-single", us_cons)
 
-        # 5) CN consensus board contents + empty bearish state
+        # 5) CN consensus board contents + empty bearish state + compact empty contested bar
         cn_cons = cn_panel.split('id="consensus-wrap-cn"', 1)[1].split("</section>", 1)[0]
         for expected in (
             "2026-11-30 — 2026-12-04", "贵州茅台", "600519", "82%",
             "本期无 ≥60% 集中看空标的", "本期无高热度显著分歧标的", "860", "620", "410",
+            "consensus-col-contested is-empty",
         ):
             self.assertIn(expected, cn_cons)
 

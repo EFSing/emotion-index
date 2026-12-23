@@ -13,6 +13,7 @@ from emotion_index.domain.catalog import (
 from emotion_index.domain.ledger import LedgerEntry
 from emotion_index.domain.market import MarketSnapshot, ThreeTrackReading
 from emotion_index.domain.models import ResearchReportProjection
+from emotion_index.reporting.site_assets import FAVICON_DATA_URI
 
 
 def render_html_report(projection: ResearchReportProjection) -> str:
@@ -60,6 +61,7 @@ def render_html_report(projection: ResearchReportProjection) -> str:
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <link rel="icon" type="image/svg+xml" href="{FAVICON_DATA_URI}">
   <title>Emotion Index Report · {html.escape(win.market)} {html.escape(win.trading_date)}</title>
   <style>
     body {{ font-family: system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 920px; color: #1f2937; }}
@@ -973,6 +975,7 @@ def render_daily_html(summary_json: str) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="{FAVICON_DATA_URI}">
   <title>{title} · {day}</title>
   <style>
     :root {{

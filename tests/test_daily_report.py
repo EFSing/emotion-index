@@ -88,7 +88,15 @@ def cls_response(published):
 
 def deepseek_reply(request, timeout):
     messages = json.loads(request.data)["messages"]
-    posts = json.loads(messages[1]["content"])["posts"]
+    user_payload = json.loads(messages[1]["content"])
+    if "tickers" in user_payload:
+        attributions = [
+            {"ticker": item["ticker"], "reason": "社区多头关注短期走势与催化"}
+            for item in user_payload["tickers"]
+        ]
+        content = json.dumps({"attributions": attributions}, ensure_ascii=False)
+        return json_response({"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+    posts = user_payload["posts"]
     scores = [
         {"post_id": post["post_id"], "polarity": 0.9, "emotion_state": "EUPHORIA_FOMO", "is_sarcasm": False,
          "sector": "TECH_GROWTH", "confidence": 0.9, "reason_short": "Synthetic bullish signal"}
@@ -118,6 +126,10 @@ class DailyReportTests(unittest.TestCase):
         self.enterContext(patch("emotion_index.integrations.capture.utc_now", return_value=NOW))
         self.enterContext(patch(
             "emotion_index.app.scoring.DeepSeekClient", partial(DeepSeekClient, clock=lambda: NOW, holidays=frozenset()),
+        ))
+        self.enterContext(patch(
+            "emotion_index.integrations.consensus_store.DeepSeekClient",
+            partial(DeepSeekClient, clock=lambda: NOW, holidays=frozenset()),
         ))
         self.deepseek = self.enterContext(patch(
             "emotion_index.integrations.deepseek_client.urlopen", side_effect=deepseek_reply,
@@ -235,7 +247,12 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(html.count('<th scope="row">'), 4)
         self.assertEqual(html.count("<svg"), 2)
         self.assertEqual(html.count("<script"), 1)
-        self.assertNotRegex(html, r'''(?i)(src|href)\s*=|@import|url\(''')
+        html_without_favicon = re.sub(
+            r'<link rel="icon" type="image/svg\+xml" href="data:image/svg\+xml,[^"]+">',
+            "",
+            html,
+        )
+        self.assertNotRegex(html_without_favicon, r'''(?i)(src|href)\s*=|@import|url\(''')
         self.assertIn("XHS_NOT_PROVIDED", html.split("</header>", 1)[0])
         return html, summary
 
@@ -360,7 +377,8 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(sum(us["audit"]["scoring"]["sector_pre_routed_counts"].values()), 10)
         self.assertEqual(us["audit"]["scoring"]["deduplicated_same_text_count"], 0)
         self.assertEqual(us["audit"]["scoring"]["native_sentiment_counts"], {"BULLISH": 0, "BEARISH": 0})
-        self.assertEqual(self.deepseek.call_count, 1)
+        # 1 scoring request (cache miss in score_market) + 1 consensus attribution request (QQQ qualified in cli_report).
+        self.assertEqual(self.deepseek.call_count, 2)
         self.assertEqual(us["post_count"], 10)
         self.assertEqual(us["audit"]["apewisdom_heat"]["ticker_count"], 1)
         self.assertEqual(us["audit"]["apewisdom_heat"]["tickers"][0]["ticker"], "QQQ")
@@ -388,7 +406,7 @@ class DailyReportTests(unittest.TestCase):
 
         self.deepseek.side_effect = TimeoutError
         cn_html, cn = self.verify_report(*self.cli_report(Market.CN, "--notify", "--sync"), Market.CN)
-        self.assertEqual(self.deepseek.call_count, 4)
+        self.assertEqual(self.deepseek.call_count, 5)
         self.assertEqual(cn["cutoff_at"], cn_receipt["finished_at"])
         self.assertEqual(cn["scoring_mode"], "DEGRADED_LEXICON")
         self.assertEqual(cn["audit"]["scoring"]["daily_limit"], 300)
@@ -429,7 +447,7 @@ class DailyReportTests(unittest.TestCase):
         before = tuple(path.read_bytes() for path in us_paths)
         self.assertEqual(self.cli_report(Market.US), us_paths)
         self.assertEqual(tuple(path.read_bytes() for path in us_paths), before)
-        self.assertEqual(self.deepseek.call_count, 4)
+        self.assertEqual(self.deepseek.call_count, 5)
         self.assertEqual(len(us_ledger.path.read_bytes().splitlines()), 26)
 
     def test_cutoff_at_capture_start_excludes_later_responses_from_all_tracks(self):

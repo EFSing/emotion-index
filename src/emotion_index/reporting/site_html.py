@@ -20,7 +20,7 @@ from emotion_index.domain.catalog import (
     SECTOR_NAMES,
     SECTOR_ORDER,
 )
-from emotion_index.reporting.site_assets import PLOTLY_CDN_URL, SITE_CSS, SITE_JS
+from emotion_index.reporting.site_assets import FAVICON_DATA_URI, PLOTLY_CDN_URL, SITE_CSS, SITE_JS
 
 _PLATFORM_STATUS_MAP: dict[str, tuple[str, str]] = {
     "VERIFIED": ("已校验", "st-ok"),
@@ -989,11 +989,26 @@ def _render_consensus_block(snap: Mapping[str, Any]) -> str:
         if bear_top
         else f'<div class="consensus-col-empty">本期无 ≥{threshold_pct}% 集中看空标的</div>'
     )
-    contested_body = (
-        f'<ul class="contested-list">{"".join(_render_contested_row(item) for item in contested_top)}</ul>'
-        if contested_top
-        else '<div class="consensus-col-empty is-compact">本期无高热度显著分歧标的</div>'
-    )
+    contested_list_cls = "contested-list is-single" if len(contested_top) == 1 else "contested-list"
+    if contested_top:
+        contested_section = (
+            '<div class="consensus-col consensus-col-contested">'
+            '<div class="consensus-col-head">'
+            '<div class="consensus-col-title"><span class="consensus-dot is-contested"></span><span>热度高、分歧大</span><span class="consensus-col-en">High-Buzz Contested</span></div>'
+            '<span class="consensus-count-pill is-contested">候选关注</span>'
+            "</div>"
+            f'<ul class="{contested_list_cls}">{"".join(_render_contested_row(item) for item in contested_top)}</ul>'
+            "</div>"
+        )
+    else:
+        contested_section = (
+            '<div class="consensus-col consensus-col-contested is-empty">'
+            '<div class="consensus-col-head">'
+            '<div class="consensus-col-title"><span class="consensus-dot is-contested"></span><span>热度高、分歧大</span><span class="consensus-col-en">High-Buzz Contested</span></div>'
+            "</div>"
+            '<span class="consensus-contested-empty-text">本期无高热度显著分歧标的</span>'
+            "</div>"
+        )
 
     return (
         f"{meta_bar}"
@@ -1005,7 +1020,6 @@ def _render_consensus_block(snap: Mapping[str, Any]) -> str:
         "</div>"
         f"{bull_body}"
         "</div>"
-        '<div class="consensus-right-stack">'
         '<div class="consensus-col consensus-col-bear">'
         '<div class="consensus-col-head">'
         '<div class="consensus-col-title"><span class="consensus-dot is-bear"></span><span>集中看空</span><span class="consensus-col-en">Bearish Consensus</span></div>'
@@ -1013,15 +1027,8 @@ def _render_consensus_block(snap: Mapping[str, Any]) -> str:
         "</div>"
         f"{bear_body}"
         "</div>"
-        '<div class="consensus-col consensus-col-contested">'
-        '<div class="consensus-col-head">'
-        '<div class="consensus-col-title"><span class="consensus-dot is-contested"></span><span>热度高、分歧大</span><span class="consensus-col-en">High-Buzz Contested</span></div>'
-        '<span class="consensus-count-pill is-contested">候选关注</span>'
         "</div>"
-        f"{contested_body}"
-        "</div>"
-        "</div>"
-        "</div>"
+        f"{contested_section}"
         f"{transparency}"
         f"{footnote}"
     )
@@ -1337,6 +1344,7 @@ def render_site_html(view_model: dict) -> str:
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '<meta name="robots" content="noindex,nofollow">\n'
+        f'<link rel="icon" type="image/svg+xml" href="{FAVICON_DATA_URI}">\n'
         "<title>双市场情绪指数看板 · Dual-Market Emotion Index</title>\n"
         f"<style>{SITE_CSS}</style>\n"
         f'<script src="{PLOTLY_CDN_URL}" defer></script>\n'
