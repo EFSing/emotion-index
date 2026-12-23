@@ -142,6 +142,7 @@ class DailyReportTests(unittest.TestCase):
             "emotion_index.integrations.providers.cn_dragon_tiger.urlopen",
             side_effect=URLError("offline dragon-tiger fixture"),
         ))
+        self.enterContext(patch("emotion_index.integrations.providers.cn_dragon_tiger.time.sleep"))
         self.enterContext(patch(
             "emotion_index.integrations.cn_industry_sync.urlopen",
             side_effect=AssertionError("Live CN industry network is forbidden"),

@@ -7,12 +7,15 @@ from __future__ import annotations
 import io
 import json
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
+from urllib.parse import unquote, urlsplit
 
+from emotion_index.app.daily_report import _build_summary, report_market
+from emotion_index.app.scoring import collect_market_scores
 from emotion_index.domain.catalog import SECTOR_META, SECTOR_ORDER
 from emotion_index.domain.industry_mapping import (
     CN_INDUSTRY_TO_SECTOR,
@@ -26,18 +29,22 @@ from emotion_index.domain.industry_mapping import (
     resolve_symbol_sector,
     sic_to_zh_industry,
 )
+from emotion_index.domain.ledger import LedgerEntry
 from emotion_index.domain.market import (
+    CalibrationStatus,
     EmotionState,
     Market,
     MarketAnchor,
     MarketPost,
     MarketSourceAudit,
     MarketWeights,
+    PlatformPolarityObservation,
     PostSentiment,
     Sector,
 )
 from emotion_index.domain.models import ObservationWindow, SocialPost
 from emotion_index.domain.ticker_extractor import CnTickerExtractor
+from emotion_index.integrations.capture import capture_market
 from emotion_index.integrations.cn_catalog_sync import load_cn_stock_catalog
 from emotion_index.integrations.cn_industry_sync import (
     build_cn_industry_catalog,
@@ -45,15 +52,23 @@ from emotion_index.integrations.cn_industry_sync import (
     load_cn_industry_catalog,
     maybe_refresh_cn_industry_catalog,
 )
+from emotion_index.integrations.deepseek_client import DeepSeekClient
+from emotion_index.integrations.frozen_anchors import load_market_anchors
 from emotion_index.integrations.frozen_posts import load_market_config
+from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.pages_publish import validate_site_bundle
 from emotion_index.integrations.providers.cn_dragon_tiger import (
+    _fetch_eastmoney_day,
+    _load_cached_day,
+    _parse_ths_items,
     aggregate_dragon_tiger_window,
+    configured_cn_extra_holidays,
     deduplicate_dragon_tiger_day_items,
     fetch_cn_dragon_tiger_day,
     load_cn_dragon_tiger_window,
     recent_cn_trading_days,
 )
+from emotion_index.integrations.providers.feed_registry import load_feed_registry
 from emotion_index.integrations.us_industry_sync import (
     build_us_industry_catalog,
     load_us_industry_catalog,
@@ -68,6 +83,7 @@ from emotion_index.research.consensus import (
     build_bull_bear_consensus,
     compute_sector_top_tickers,
 )
+from emotion_index.research.market_anchor import build_market_anchors
 from emotion_index.research.site_projection import build_public_site_summary, build_site_view_model
 from emotion_index.research.three_track import build_market_snapshot
 from emotion_index.sentiment.market import aggregate_market_text
@@ -325,6 +341,269 @@ class ZeroDriftAndDynamicRoutingTests(unittest.TestCase):
         self.assertEqual(hb[0]["industry"], "在线医疗")
         self.assertEqual(hb[1]["industry"], "商业航天")
 
+    def test_main_market_index_zero_drift_with_bluesky_20d_pit_calibration(self):
+        weights, sectors = load_market_config(Market.US)
+        allowed = tuple(sorted(weights.platforms))
+        report_day = date(2026, 12, 22)
+        cutoff = datetime(2026, 12, 22, 22, 30, tzinfo=timezone.utc)
+        window = ObservationWindow(
+            f"US-{report_day}", "US", report_day.isoformat(), "close",
+            cutoff - timedelta(hours=24), cutoff, allowed,
+        )
+        main_items = (
+            route_market_post(_post("bluesky", "bs-1", ("SPY",), "SPY breakout"), sectors),
+            route_market_post(_post("stocktwits", "st-1", ("NVDA",), "NVDA steady"), sectors),
+            route_market_post(_post("xueqiu", "xq-1", ("JPM",), "JPM solid"), sectors),
+        )
+        dyn_items = (
+            route_market_post(_post("stocktwits", "dyn-1", ("HIMS",), "HIMS crash", exclude=True), sectors),
+            route_market_post(_post("stocktwits", "dyn-2", ("RKLB",), "RKLB plunge", exclude=True), sectors),
+        )
+        main_scores = (
+            PostSentiment(main_items[0], 0.65, EmotionState.OPTIMISTIC, sector=Sector.BROAD_MARKET),
+            PostSentiment(main_items[1], 0.10, EmotionState.NEUTRAL, sector=Sector.TECH_GROWTH),
+            PostSentiment(main_items[2], -0.15, EmotionState.ANXIOUS, sector=Sector.CYCLICAL_FINANCE),
+        )
+        dyn_scores = (
+            PostSentiment(dyn_items[0], -1.0, EmotionState.PANIC_CAPITULATION, sector=Sector.HIGH_BETA_THEME),
+            PostSentiment(dyn_items[1], -1.0, EmotionState.PANIC_CAPITULATION, sector=Sector.HIGH_BETA_THEME),
+        )
+        anchor = MarketAnchor(Market.US, report_day, cutoff, 50.0, Sector.BROAD_MARKET)
+        us_lookup = load_us_industry_catalog()
+
+        # Build 20 historical trading-day observations where bluesky runs +0.35 hotter than peers,
+        # plus one same-day/future observation that must be excluded strictly by PIT.
+        prior_days = recent_cn_trading_days(report_day - timedelta(days=1), count=20)
+        history_20 = tuple(
+            PlatformPolarityObservation(
+                Market.US,
+                d,
+                datetime.combine(d, dtime(22, 0), timezone.utc),
+                (("bluesky", 0.55), ("stocktwits", 0.20), ("xueqiu", 0.20)),
+            )
+            for d in prior_days
+        ) + (
+            PlatformPolarityObservation(
+                Market.US,
+                report_day,
+                cutoff,
+                (("bluesky", -0.99), ("stocktwits", 0.99), ("xueqiu", 0.99)),
+            ),
+        )
+
+        def router(item: MarketPost, score: PostSentiment | None) -> Sector:
+            return route_sector_by_industry(
+                item.post, Market.US, sectors,
+                industry_lookup=us_lookup, llm_sector=score.sector if score else None,
+            )
+
+        for label, history, expected_status in (
+            ("warmup", history_20[:3], CalibrationStatus.WARMUP_EXCLUDED),
+            ("calibrated_20d", history_20, CalibrationStatus.CALIBRATED),
+        ):
+            with self.subTest(regime=label):
+                old_text = aggregate_market_text(
+                    MarketSourceAudit(window, main_items, 0, 0, 0),
+                    main_scores, weights, platform_history=history,
+                )
+                old_snap = build_market_snapshot(old_text, anchors=(anchor,))
+                new_text = aggregate_market_text(
+                    MarketSourceAudit(window, (*main_items, *dyn_items), 0, 0, 0),
+                    main_scores, weights, platform_history=history,
+                    sector_scores=dyn_scores, sector_router=router,
+                )
+                new_snap = build_market_snapshot(new_text, anchors=(anchor,))
+                bs_cal = next(c for c in new_snap.broad_market.text.platform_calibrations if c.platform == "bluesky")
+                self.assertEqual(bs_cal.status, expected_status)
+                if expected_status is CalibrationStatus.CALIBRATED:
+                    self.assertEqual(bs_cal.window_days, 20)
+                    self.assertAlmostEqual(bs_cal.offset_polarity, 0.35, places=6)
+                self.assertEqual(
+                    new_snap.broad_market.text.text_emotion_index - old_snap.broad_market.text.text_emotion_index,
+                    0.0,
+                )
+                self.assertEqual(
+                    new_snap.broad_market.composite_score - old_snap.broad_market.composite_score,
+                    0.0,
+                )
+                self.assertEqual(new_snap.broad_market.text, old_snap.broad_market.text)
+                old_hb = next(s for s in old_snap.sectors if s.text.sector is Sector.HIGH_BETA_THEME)
+                new_hb = next(s for s in new_snap.sectors if s.text.sector is Sector.HIGH_BETA_THEME)
+                self.assertEqual(new_hb.text.post_count, old_hb.text.post_count + 2)
+
+    def test_daily_report_end_to_end_zero_drift_with_dynamic_hot_posts_and_bluesky_history(self):
+        report_day = date(2026, 12, 22)
+        capture_at = datetime(2026, 12, 22, 22, 30, tzinfo=timezone.utc)
+        now = capture_at + timedelta(minutes=10)
+        us_rss = frozenset(load_feed_registry()["US"]["us_news_rss"].values())
+        hist_days = recent_cn_trading_days(report_day - timedelta(days=1), count=10)
+        anchor_days = (*hist_days[-5:], report_day)
+
+        def _json_resp(body: dict, status: int = 200):
+            stream = io.BytesIO(json.dumps(body).encode("utf-8"))
+            stream.code = stream.status = status
+            return stream
+
+        def fake_public_api(request, timeout):
+            url = urlsplit(request.full_url)
+            if url.hostname == "public.api.bsky.app":
+                posts = [
+                    {
+                        "uri": f"at://did:bs{i}/post/{i}",
+                        "author": {"did": f"did:bs{i}", "handle": f"bs{i}.example"},
+                        "record": {
+                            "createdAt": (capture_at - timedelta(minutes=20)).isoformat(),
+                            "text": f"Bullish $SPY setup {i}",
+                        },
+                        "likeCount": 5,
+                    }
+                    for i in range(4)
+                ]
+                return _json_resp({"feed": [{"post": p} for p in posts]})
+            if url.hostname == "api.stocktwits.com":
+                if "/HIMS.json" in url.path:
+                    return _json_resp({"messages": [{
+                        "id": 9001, "body": "$HIMS panic crash plunge",
+                        "created_at": (capture_at - timedelta(minutes=15)).isoformat(),
+                        "user": {"id": 51}, "entities": {"sentiment": {"basic": "Bearish"}},
+                    }]})
+                if "/RKLB.json" in url.path:
+                    return _json_resp({"messages": [{
+                        "id": 9002, "body": "$RKLB panic crash selloff",
+                        "created_at": (capture_at - timedelta(minutes=15)).isoformat(),
+                        "user": {"id": 52}, "entities": {"sentiment": {"basic": "Bearish"}},
+                    }]})
+                if "/SPY.json" in url.path:
+                    return _json_resp({"messages": [{
+                        "id": 1001, "body": "$SPY neutral range",
+                        "created_at": (capture_at - timedelta(minutes=15)).isoformat(),
+                        "user": {"id": 11}, "entities": {"sentiment": {"basic": "Bullish"}},
+                    }]})
+                return _json_resp({"messages": []})
+            if url.hostname == "apewisdom.io":
+                return _json_resp({"pages": 1, "results": [
+                    {"rank": 1, "ticker": "HIMS", "mentions": 40, "upvotes": 10},
+                    {"rank": 2, "ticker": "RKLB", "mentions": 35, "upvotes": 8},
+                ]})
+            if request.full_url in us_rss:
+                stream = io.BytesIO(b"<rss><channel/></rss>")
+                stream.code = 200
+                return stream
+            if url.hostname == "cnn-fixture.invalid":
+                return _json_resp({"fear_and_greed": {"score": 52, "timestamp": capture_at.isoformat()}})
+            if url.hostname == "cdn-api.cboe.com":
+                rows = "\n".join(
+                    f"{d:%m/%d/%Y},20,22,19,{21 if d == report_day else 20}" for d in anchor_days
+                )
+                stream = io.BytesIO(("DATE,OPEN,HIGH,LOW,CLOSE\n" + rows + "\n").encode("utf-8"))
+                stream.code = 200
+                return stream
+            if url.hostname == "query1.finance.yahoo.com":
+                symbol = unquote(url.path.rsplit("/", 1)[1])
+                prices = {"^VIX": 21, "SPY": 101, "QQQ": 102, "XLF": 100, "IWM": 99, "XLU": 100}
+                quote = {"close": [20 if symbol == "^VIX" else 100] * 5 + [prices[symbol]]}
+                return _json_resp({"chart": {"error": None, "result": [{
+                    "timestamp": [datetime.combine(d, dtime(14, 30), timezone.utc).timestamp() for d in anchor_days],
+                    "indicators": {"quote": [quote]},
+                }]}})
+            return _json_resp({}, 404)
+
+        def fake_deepseek(request, timeout):
+            user_payload = json.loads(json.loads(request.data)["messages"][1]["content"])
+            if "tickers" in user_payload:
+                attrs = [{"ticker": it["ticker"], "reason": "社区关注"} for it in user_payload["tickers"]]
+                return _json_resp({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"attributions": attrs})}}]})
+            scores = []
+            for p in user_payload["posts"]:
+                if "HIMS" in p["text"] or "RKLB" in p["text"]:
+                    scores.append({
+                        "post_id": p["post_id"], "polarity": -1.0, "emotion_state": "PANIC_CAPITULATION",
+                        "is_sarcasm": False, "sector": "HIGH_BETA_THEME", "confidence": 0.95, "reason_short": "bear",
+                    })
+                elif "Bullish" in p["text"]:
+                    scores.append({
+                        "post_id": p["post_id"], "polarity": 0.7, "emotion_state": "OPTIMISTIC",
+                        "is_sarcasm": False, "sector": "BROAD_MARKET", "confidence": 0.9, "reason_short": "bull",
+                    })
+                else:
+                    scores.append({
+                        "post_id": p["post_id"], "polarity": 0.1, "emotion_state": "NEUTRAL",
+                        "is_sarcasm": False, "sector": "BROAD_MARKET", "confidence": 0.9, "reason_short": "neut",
+                    })
+            return _json_resp({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"scores": scores})}}]})
+
+        with TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            env = {
+                "DEEPSEEK_API_KEY": "fixture-deepseek-key",
+                "EMOTION_INDEX_DAILY_LIMIT": "300",
+                "EMOTION_INDEX_CNN_FEAR_GREED_URL": "https://cnn-fixture.invalid/fear-and-greed",
+                "EMOTION_INDEX_US_MARKET_HOLIDAYS": "",
+                "EMOTION_INDEX_CN_MARKET_HOLIDAYS": "",
+                "EMOTION_INDEX_DOUYIN_ENABLED": "0",
+                "EMOTION_INDEX_FINNHUB_API_KEY": "",
+                "EMOTION_INDEX_FINNHUB_TOKEN": "",
+                "EMOTION_INDEX_HITHINK_API_KEY": "",
+                "HITHINK_FINANCE_API_KEY": "",
+            }
+            ticks = iter(range(1000))
+            with patch.dict("os.environ", env), \
+                 patch("emotion_index.integrations.providers.http.urlopen", side_effect=fake_public_api), \
+                 patch("emotion_index.integrations.deepseek_client.urlopen", side_effect=fake_deepseek), \
+                 patch("emotion_index.app.scoring.utc_now", return_value=now), \
+                 patch("emotion_index.app.daily_report.utc_now", return_value=now), \
+                 patch("emotion_index.integrations.capture.utc_now", return_value=now), \
+                 patch("emotion_index.app.scoring.DeepSeekClient", lambda: DeepSeekClient(clock=lambda: now, holidays=frozenset())), \
+                 patch("emotion_index.integrations.consensus_store.DeepSeekClient", lambda: DeepSeekClient(clock=lambda: now, holidays=frozenset())), \
+                 patch("emotion_index.integrations.us_industry_sync._load_sec_ticker_to_cik", return_value={}):
+                capture_market(
+                    Market.US, runtime, env=env,
+                    clock=lambda: capture_at + timedelta(seconds=next(ticks)),
+                    append=True, scope="all",
+                )
+                ledger = EmotionLedger(Market.US, runtime)
+                for d in hist_days:
+                    ledger.upsert(LedgerEntry(
+                        Market.US, d, datetime.combine(d, dtime(23), timezone.utc),
+                        tuple((sec, 5 if sec is Sector.BROAD_MARKET else 0) for sec in Sector),
+                        text_emotion_index=55.0, volume_zscore_20d=0.1, anchor_score=50.0, composite_score=52.5,
+                        source_polarities=(("bluesky", 0.50), ("stocktwits", 0.15)),
+                    ))
+
+                report = report_market(Market.US, runtime, capture_date=report_day)
+                summary = report.summary
+
+                # Recompute legacy baseline strictly from main eligible posts & main scores only
+                scored = collect_market_scores(
+                    Market.US, runtime, capture_date=report_day,
+                    cutoff_at=datetime.fromisoformat(summary["cutoff_at"].replace("Z", "+00:00")),
+                )
+                self.assertGreater(len(scored.consensus_sentiments), 0)
+                raw_us = runtime / "data" / "raw" / "US"
+                series, cnn, _, _ = load_market_anchors(
+                    raw_us, Market.US, report_day, scored.audit.window.cutoff_at,
+                )
+                anchors = build_market_anchors(Market.US, report_day, scored.audit.window.cutoff_at, series, cnn)
+                history = ledger.read_history(before=report_day, cutoff_at=scored.audit.window.cutoff_at)[-20:]
+                plat_hist = tuple(
+                    obs for entry in history if (obs := entry.platform_polarity_observation()) is not None
+                )
+                vol_obs = tuple(o for entry in history for o in entry.volume_observations())
+                legacy_text = aggregate_market_text(
+                    scored.audit, scored.sentiments, scored.weights, platform_history=plat_hist,
+                )
+                legacy_snap = build_market_snapshot(legacy_text, vol_obs, anchors, volume_observed=True)
+
+                self.assertEqual(summary["platform_calibrations"]["bluesky"]["status"], "CALIBRATED")
+                self.assertEqual(summary["text_emotion_index"] - legacy_snap.broad_market.text.text_emotion_index, 0.0)
+                self.assertEqual(summary["composite_score"] - legacy_snap.broad_market.composite_score, 0.0)
+
+                hb_top = [t["symbol"] for t in summary["sectors"]["HIGH_BETA_THEME"]["top_tickers"]]
+                self.assertIn("HIMS", hb_top)
+                self.assertIn("RKLB", hb_top)
+                legacy_hb = next(s for s in legacy_snap.sectors if s.text.sector is Sector.HIGH_BETA_THEME)
+                self.assertGreater(summary["sectors"]["HIGH_BETA_THEME"]["post_count"], legacy_hb.text.post_count)
+
 
 class SyncAdaptersTests(unittest.TestCase):
     def test_cn_industry_sync_ths_retry_sina_fallback_and_weekly_refresh(self):
@@ -462,6 +741,108 @@ class SyncAdaptersTests(unittest.TestCase):
             self.assertEqual(cached["NEWA"], "软件服务")
             self.assertEqual(cached["NEWB"], "半导体")
 
+    def test_us_dynamic_industry_negative_cache_ttl_and_transient_error_safety(self):
+        with TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            baseline = runtime / "us_base.json"
+            baseline.write_text(json.dumps({"industries": {}}), encoding="utf-8")
+            dynamic_path = runtime / "cache" / "us_industry_dynamic.json"
+            t0 = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+            fh_calls: list[str] = []
+            sec_calls: list[str] = []
+
+            def miss_fh(sym: str, key: str) -> str | None:
+                fh_calls.append(sym)
+                return None
+
+            def miss_sec(sym: str, cik_map: dict) -> str | None:
+                sec_calls.append(sym)
+                return None
+
+            # 1) Confirmed miss (both Finnhub and SEC responded cleanly with None) persists in misses
+            with patch(
+                "emotion_index.integrations.us_industry_sync._load_sec_ticker_to_cik",
+                return_value={"FAKEA": 99999},
+            ):
+                resolve_dynamic_us_industries(
+                    runtime, ["FAKEA"],
+                    env={"EMOTION_INDEX_FINNHUB_API_KEY": "fake-fh-key"},
+                    baseline_path=baseline, delay_seconds=0.0, now=t0,
+                    finnhub_lookup=miss_fh, sec_lookup=miss_sec,
+                )
+            self.assertEqual(fh_calls, ["FAKEA"])
+            self.assertEqual(sec_calls, ["FAKEA"])
+            doc = json.loads(dynamic_path.read_text(encoding="utf-8"))
+            self.assertNotIn("FAKEA", doc["industries"])
+            self.assertIn("FAKEA", doc["misses"])
+            # load_us_industry_catalog must not expose negative cache entries as industries
+            self.assertNotIn("FAKEA", load_us_industry_catalog(runtime, baseline_path=baseline))
+
+            # 2) Within 7-day TTL -> 0 external calls
+            fh_calls.clear()
+            sec_calls.clear()
+            with patch(
+                "emotion_index.integrations.us_industry_sync._load_sec_ticker_to_cik",
+                return_value={"FAKEA": 99999},
+            ):
+                resolve_dynamic_us_industries(
+                    runtime, ["FAKEA"],
+                    env={"EMOTION_INDEX_FINNHUB_API_KEY": "fake-fh-key"},
+                    baseline_path=baseline, delay_seconds=0.0, now=t0 + timedelta(days=3),
+                    finnhub_lookup=miss_fh, sec_lookup=miss_sec,
+                )
+            self.assertEqual(fh_calls, [])
+            self.assertEqual(sec_calls, [])
+
+            # 3) After 7-day TTL -> retries and promotes hit to industries while removing from misses
+            def hit_fh(sym: str, key: str) -> str | None:
+                fh_calls.append(sym)
+                return "半导体"
+
+            with patch(
+                "emotion_index.integrations.us_industry_sync._load_sec_ticker_to_cik",
+                return_value={"FAKEA": 99999},
+            ):
+                promoted = resolve_dynamic_us_industries(
+                    runtime, ["FAKEA"],
+                    env={"EMOTION_INDEX_FINNHUB_API_KEY": "fake-fh-key"},
+                    baseline_path=baseline, delay_seconds=0.0, now=t0 + timedelta(days=8),
+                    finnhub_lookup=hit_fh, sec_lookup=miss_sec,
+                )
+            self.assertEqual(fh_calls, ["FAKEA"])
+            self.assertEqual(promoted["FAKEA"], "半导体")
+            doc_after = json.loads(dynamic_path.read_text(encoding="utf-8"))
+            self.assertEqual(doc_after["industries"]["FAKEA"], "半导体")
+            self.assertNotIn("FAKEA", doc_after.get("misses", {}))
+
+            # 4) Transient network error or missing SEC index must NOT write negative cache
+            def err_fh(sym: str, key: str) -> str | None:
+                raise URLError("timeout")
+
+            with patch(
+                "emotion_index.integrations.us_industry_sync._load_sec_ticker_to_cik",
+                return_value={"TRAN": 11111},
+            ):
+                resolve_dynamic_us_industries(
+                    runtime, ["TRAN"],
+                    env={"EMOTION_INDEX_FINNHUB_API_KEY": "fake-fh-key"},
+                    baseline_path=baseline, delay_seconds=0.0, now=t0,
+                    finnhub_lookup=err_fh, sec_lookup=miss_sec,
+                )
+            with patch(
+                "emotion_index.integrations.us_industry_sync._load_sec_ticker_to_cik",
+                return_value={},
+            ):
+                resolve_dynamic_us_industries(
+                    runtime, ["NOSEC"],
+                    env={},
+                    baseline_path=baseline, delay_seconds=0.0, now=t0,
+                    finnhub_lookup=miss_fh, sec_lookup=miss_sec,
+                )
+            doc_err = json.loads(dynamic_path.read_text(encoding="utf-8"))
+            self.assertNotIn("TRAN", doc_err.get("misses", {}))
+            self.assertNotIn("NOSEC", doc_err.get("misses", {}))
+
 
 class DragonTigerTests(unittest.TestCase):
     def test_chinese_amount_formatting_and_badge_display(self):
@@ -595,12 +976,14 @@ class DragonTigerTests(unittest.TestCase):
             agg = load_cn_dragon_tiger_window(
                 runtime, report_day, today=report_day, allow_fetch=True,
                 env={"HITHINK_FINANCE_API_KEY": "fake-key"},
+                delay_seconds=0.0,
                 ths_fetcher=mock_ths_fetch,
             )
-            # Only report_day was fetched; historical missing days were NOT fetched
-            self.assertEqual(fetched_days, [report_day])
+            # P1-3: missing historical days in the 5-day window are backfilled once;
+            # already-cached trading_days[0] and future 2026-12-23 are never fetched.
+            self.assertEqual(fetched_days, list(trading_days[1:]))
             self.assertNotIn("SZ000999", agg)
-            self.assertEqual(agg["SZ000158"]["appearances"], 2)
+            self.assertEqual(agg["SZ000158"]["appearances"], 5)
             self.assertTrue(agg["SZ000158"]["on_latest_day"])
             self.assertTrue(agg["SZ000158"]["has_org"])
             self.assertTrue(agg["SZ000158"]["has_hot_money"])
@@ -612,16 +995,257 @@ class DragonTigerTests(unittest.TestCase):
             agg2 = load_cn_dragon_tiger_window(
                 runtime, report_day, today=report_day, allow_fetch=True,
                 env={"HITHINK_FINANCE_API_KEY": "fake-key"},
+                delay_seconds=0.0,
                 ths_fetcher=mock_ths_fetch,
             )
             self.assertEqual(fetched_days, [])
             self.assertEqual(agg2, agg)
+
+            # Offline replay (allow_fetch=False) never fetches even with empty cache
+            empty_runtime = runtime / "empty"
+            fetched_days.clear()
+            offline_agg = load_cn_dragon_tiger_window(
+                empty_runtime, report_day, today=report_day, allow_fetch=False,
+                env={"HITHINK_FINANCE_API_KEY": "fake-key"},
+                delay_seconds=0.0,
+                ths_fetcher=mock_ths_fetch,
+            )
+            self.assertEqual(fetched_days, [])
+            self.assertEqual(offline_agg, {})
 
             # Verify aggregate_dragon_tiger_window also rejects > report_date directly
             direct = aggregate_dragon_tiger_window({
                 "2026-12-23": {"trade_date": "2026-12-23", "non_trading_day": False, "items": {"SH600000": {"symbol": "SH600000"}}},
             }, report_day)
             self.assertEqual(direct, {})
+
+    def test_empty_and_error_responses_never_persist_cache_and_empty_cache_ignored(self):
+        with TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            day = date(2026, 12, 22)
+            cache_path = runtime / "cache" / "cn_dragon_tiger" / f"{day.isoformat()}.json"
+
+            # 1) Both sources fail -> no cache written
+            def fail_ths(d, k):
+                raise URLError("timeout")
+
+            def fail_em(d):
+                raise HTTPError("https://datacenter-web.eastmoney.com", 503, "err", {}, io.BytesIO(b""))
+
+            agg_err = load_cn_dragon_tiger_window(
+                runtime, day, today=day, count=1, allow_fetch=True,
+                env={"HITHINK_FINANCE_API_KEY": "fake-key"}, delay_seconds=0.0,
+                ths_fetcher=fail_ths, em_fetcher=fail_em,
+            )
+            self.assertEqual(agg_err, {})
+            self.assertFalse(cache_path.exists())
+
+            # 2) Empty THS + empty Eastmoney -> no cache written
+            def empty_ths(d, k):
+                return {"trade_date": d.isoformat(), "source": "ths_fuyao", "non_trading_day": False, "items": {}}
+
+            def empty_em(d):
+                return {"trade_date": d.isoformat(), "source": "eastmoney_fallback", "non_trading_day": False, "items": {}}
+
+            agg_empty = load_cn_dragon_tiger_window(
+                runtime, day, today=day, count=1, allow_fetch=True,
+                env={"HITHINK_FINANCE_API_KEY": "fake-key"}, delay_seconds=0.0,
+                ths_fetcher=empty_ths, em_fetcher=empty_em,
+            )
+            self.assertEqual(agg_empty, {})
+            self.assertFalse(cache_path.exists())
+
+            # 3) Legacy empty cache file on disk is ignored and overwritten once real data arrives
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps({
+                "trade_date": day.isoformat(), "source": "ths_fuyao", "non_trading_day": False, "items": {},
+            }), encoding="utf-8")
+            self.assertIsNone(_load_cached_day(cache_path, day))
+
+            def ok_ths(d, k):
+                return {
+                    "trade_date": d.isoformat(), "source": "ths_fuyao", "non_trading_day": False,
+                    "items": {"SZ000158": {"symbol": "SZ000158", "name": "常山北明", "range_days": 1, "net_value": 100.0}},
+                }
+
+            agg_ok = load_cn_dragon_tiger_window(
+                runtime, day, today=day, count=1, allow_fetch=True,
+                env={"HITHINK_FINANCE_API_KEY": "fake-key"}, delay_seconds=0.0,
+                ths_fetcher=ok_ths,
+            )
+            self.assertIn("SZ000158", agg_ok)
+            self.assertTrue(cache_path.exists())
+            reloaded = _load_cached_day(cache_path, day)
+            self.assertIsNotNone(reloaded)
+            self.assertIn("SZ000158", reloaded["items"])
+
+    def test_ths_and_eastmoney_strict_trade_date_validation(self):
+        target = date(2026, 12, 22)
+        stale_payload = {
+            "code": 0,
+            "data": {
+                "trade_date": "2026-12-21",
+                "stock_items": [{"thscode": "000158.SZ", "name": "常山北明", "range_days": 1, "net_value": 1234.0}],
+            },
+        }
+        missing_date_payload = {
+            "code": 0,
+            "data": {
+                "stock_items": [{"thscode": "000158.SZ", "name": "常山北明", "range_days": 1, "net_value": 1234.0}],
+            },
+        }
+        self.assertEqual(_parse_ths_items(stale_payload, target), (False, {}))
+        self.assertEqual(_parse_ths_items(missing_date_payload, target), (False, {}))
+
+        # THS silent fallback to previous day triggers Eastmoney fallback and never caches stale day
+        with TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            cache_path = runtime / "cache" / "cn_dragon_tiger" / f"{target.isoformat()}.json"
+
+            em_mixed = {
+                "result": {
+                    "pages": 1,
+                    "data": [
+                        {
+                            "TRADE_DATE": "2026-12-21 00:00:00",
+                            "SECUCODE": "000999.SZ",
+                            "SECURITY_NAME_ABBR": "昨日股",
+                            "BILLBOARD_NET_AMT": 9999.0,
+                            "EXPLANATION": "昨日异动",
+                        },
+                        {
+                            "TRADE_DATE": "2026-12-22 00:00:00",
+                            "SECUCODE": "000678.SZ",
+                            "SECURITY_NAME_ABBR": "襄阳轴承",
+                            "BILLBOARD_NET_AMT": 250000000.0,
+                            "EXPLANATION": "日换手率达到20%",
+                        },
+                    ],
+                },
+            }
+            with patch(
+                "emotion_index.integrations.providers.cn_dragon_tiger.urlopen",
+                return_value=io.BytesIO(json.dumps(em_mixed).encode("utf-8")),
+            ):
+                parsed_em = _fetch_eastmoney_day(target)
+            self.assertEqual(list(parsed_em["items"].keys()), ["SZ000678"])
+
+            def fake_dual_urlopen(request, timeout):
+                if "fuyao.aicubes.cn" in request.full_url:
+                    return io.BytesIO(json.dumps(stale_payload).encode("utf-8"))
+                return io.BytesIO(json.dumps(em_mixed).encode("utf-8"))
+
+            with patch("emotion_index.integrations.providers.cn_dragon_tiger.urlopen", side_effect=fake_dual_urlopen):
+                agg = load_cn_dragon_tiger_window(
+                    runtime, target, today=target, count=1, allow_fetch=True,
+                    env={"HITHINK_FINANCE_API_KEY": "fake-key"}, delay_seconds=0.0,
+                )
+            self.assertEqual(list(agg.keys()), ["SZ000678"])
+            self.assertTrue(cache_path.exists())
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(cached["source"], "eastmoney_fallback")
+            self.assertEqual(list(cached["items"].keys()), ["SZ000678"])
+
+            # If Eastmoney also has only yesterday's rows, nothing is written to disk
+            cache_path.unlink()
+
+            def fake_both_stale(request, timeout):
+                if "fuyao.aicubes.cn" in request.full_url:
+                    return io.BytesIO(json.dumps(stale_payload).encode("utf-8"))
+                return io.BytesIO(
+                    json.dumps({"result": {"pages": 1, "data": [em_mixed["result"]["data"][0]]}}).encode("utf-8")
+                )
+
+            with patch("emotion_index.integrations.providers.cn_dragon_tiger.urlopen", side_effect=fake_both_stale):
+                agg_none = load_cn_dragon_tiger_window(
+                    runtime, target, today=target, count=1, allow_fetch=True,
+                    env={"HITHINK_FINANCE_API_KEY": "fake-key"}, delay_seconds=0.0,
+                )
+            self.assertEqual(agg_none, {})
+            self.assertFalse(cache_path.exists())
+
+    def test_ths_code_1002_non_trading_day_skips_fallback_and_cache(self):
+        with TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            day = date(2026, 12, 22)
+            cache_path = runtime / "cache" / "cn_dragon_tiger" / f"{day.isoformat()}.json"
+
+            def fake_1002(request, timeout):
+                return io.BytesIO(json.dumps({"code": 1002, "message": "not trading day", "data": None}).encode("utf-8"))
+
+            with patch("emotion_index.integrations.providers.cn_dragon_tiger.urlopen", side_effect=fake_1002):
+                agg = load_cn_dragon_tiger_window(
+                    runtime, day, today=day, count=1, allow_fetch=True,
+                    env={"HITHINK_FINANCE_API_KEY": "fake-key"}, delay_seconds=0.0,
+                    em_fetcher=lambda d: (_ for _ in ()).throw(AssertionError("Eastmoney must not be called")),
+                )
+            self.assertEqual(agg, {})
+            self.assertFalse(cache_path.exists())
+
+    def test_extra_holidays_env_and_daily_report_passthrough(self):
+        report_day = date(2026, 12, 22)
+        holiday = date(2026, 12, 21)
+        env = {"EMOTION_INDEX_CN_MARKET_HOLIDAYS": holiday.isoformat(), "HITHINK_FINANCE_API_KEY": "fake-key"}
+        parsed_holidays = configured_cn_extra_holidays(env)
+        self.assertEqual(parsed_holidays, frozenset({holiday}))
+        days_with_holiday = recent_cn_trading_days(report_day, count=5, extra_holidays=parsed_holidays)
+        self.assertNotIn(holiday, days_with_holiday)
+        self.assertEqual(len(days_with_holiday), 5)
+
+        with TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            seen_days: list[date] = []
+
+            def rec_ths(d: date, k: str) -> dict:
+                seen_days.append(d)
+                return {
+                    "trade_date": d.isoformat(), "source": "ths_fuyao", "non_trading_day": False,
+                    "items": {"SH600519": {"symbol": "SH600519", "name": "贵州茅台", "range_days": 1, "net_value": 100.0}},
+                }
+
+            load_cn_dragon_tiger_window(
+                runtime, report_day, today=report_day, count=5, allow_fetch=True,
+                env=env, extra_holidays=None, delay_seconds=0.0, ths_fetcher=rec_ths,
+            )
+            self.assertEqual(seen_days, list(days_with_holiday))
+            self.assertNotIn(holiday, seen_days)
+
+            # Verify daily_report._build_summary forwards EMOTION_INDEX_CN_MARKET_HOLIDAYS to load_cn_dragon_tiger_window
+            captured_kwargs: dict = {}
+
+            def spy_lhb(*args, **kwargs):
+                captured_kwargs.update(kwargs)
+                return {}
+
+            cn_cutoff = datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc)
+            cn_window = ObservationWindow(
+                f"CN-{report_day}", "CN", report_day.isoformat(), "close",
+                cn_cutoff - timedelta(hours=12), cn_cutoff, ("xueqiu",),
+            )
+            fake_audit = MarketSourceAudit(cn_window, (), 0, 0, 0)
+            cn_weights, _ = load_market_config(Market.CN)
+
+            class _FakeScored:
+                audit = fake_audit
+                sentiments = ()
+                consensus_sentiments = ()
+                weights = cn_weights
+                document = {"audit": {"scoring_mode": "NO_POSTS", "sources": {}, "apewisdom_heat": []}}
+
+            with patch.dict("os.environ", env), \
+                 patch("emotion_index.app.daily_report.utc_now", return_value=cn_cutoff), \
+                 patch("emotion_index.app.daily_report.load_capture_receipts", return_value=()), \
+                 patch("emotion_index.app.daily_report.load_market_anchors", return_value=((), None, None, {"status": "VERIFIED", "eligible_observations": []})), \
+                 patch("emotion_index.app.daily_report.collect_market_scores", return_value=_FakeScored()), \
+                 patch("emotion_index.app.daily_report.maybe_refresh_cn_industry_catalog", return_value={"stock_industries": {}}), \
+                 patch("emotion_index.app.daily_report.load_cn_dragon_tiger_window", side_effect=spy_lhb), \
+                 patch("emotion_index.app.daily_report.read_research_consensus_rows", return_value=[]), \
+                 patch("emotion_index.app.daily_report.resolve_consensus_attributions", return_value=({}, "FALLBACK")):
+                _build_summary(
+                    runtime, Market.CN, report_day, EmotionLedger(Market.CN, runtime),
+                    cn_cutoff, None, 50, False, "close",
+                )
+            self.assertEqual(captured_kwargs.get("extra_holidays"), frozenset({holiday}))
 
 
 class UpgradedFrontendRenderingTests(unittest.TestCase):

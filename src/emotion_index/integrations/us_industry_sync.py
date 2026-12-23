@@ -6,7 +6,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from http.client import HTTPException
 from pathlib import Path
@@ -33,6 +33,7 @@ SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 DEFAULT_TIMEOUT = 20.0
 DEFAULT_MAX_LOOKUPS = 20
+DEFAULT_MISS_TTL_DAYS = 7
 USER_AGENT = "emotion-index/1.0 (research; contact@example.com)"
 _US_SYMBOL_RE = re.compile(r"^[A-Z]{1,6}(?:\.[AB])?$")
 
@@ -477,6 +478,45 @@ def _lookup_sec_industry(symbol: str, cik_map: Mapping[str, int], *, timeout: fl
     return sic_to_zh_industry(sic)
 
 
+def _parse_iso_utc(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _read_us_dynamic_cache(path: Path) -> tuple[dict[str, str], dict[str, str]]:
+    if not path.is_file():
+        return {}, {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {}, {}
+        raw_ind = data.get("industries")
+        raw_misses = data.get("misses")
+        industries = (
+            {str(k).strip().upper(): str(v).strip() for k, v in raw_ind.items() if k and v}
+            if isinstance(raw_ind, dict)
+            else {}
+        )
+        misses = (
+            {str(k).strip().upper(): str(v).strip() for k, v in raw_misses.items() if k and isinstance(v, str) and v.strip()}
+            if isinstance(raw_misses, dict)
+            else {}
+        )
+        return industries, misses
+    except (OSError, ValueError, TypeError):
+        return {}, {}
+
+
 def resolve_dynamic_us_industries(
     runtime: Path,
     symbols: Iterable[str],
@@ -486,20 +526,36 @@ def resolve_dynamic_us_industries(
     max_lookups: int = DEFAULT_MAX_LOOKUPS,
     allow_network: bool = True,
     delay_seconds: float = 0.12,
+    now: datetime | None = None,
+    miss_ttl_days: int = DEFAULT_MISS_TTL_DAYS,
     finnhub_lookup: Callable[[str, str], str | None] | None = None,
     sec_lookup: Callable[[str, Mapping[str, int]], str | None] | None = None,
 ) -> dict[str, str]:
-    """Resolve missing US ticker industries (up to max_lookups) and persist permanently."""
+    """Resolve missing US ticker industries (up to max_lookups) with negative-cache TTL."""
     from emotion_index.domain.market import Market
 
     dynamic_path = runtime / "cache" / "us_industry_dynamic.json"
     baseline = dict(CURATED_US_INDUSTRIES)
     baseline.update(_read_us_dict(baseline_path, "industries"))
-    dynamic = _read_us_dict(dynamic_path, "industries")
+    dynamic, raw_misses = _read_us_dynamic_cache(dynamic_path)
     merged = {**baseline, **dynamic}
 
     if not allow_network or max_lookups <= 0:
         return merged
+
+    current_time = (now if now is not None else datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ttl = timedelta(days=max(0, miss_ttl_days))
+    active_misses: dict[str, str] = {}
+    dirty = False
+    for sym, stamp in raw_misses.items():
+        if sym in merged:
+            dirty = True
+            continue
+        parsed = _parse_iso_utc(stamp)
+        if parsed is None or (current_time - parsed) >= ttl:
+            dirty = True
+            continue
+        active_misses[sym] = parsed.isoformat()
 
     pending: list[str] = []
     seen: set[str] = set()
@@ -510,7 +566,7 @@ def resolve_dynamic_us_industries(
         if not _US_SYMBOL_RE.fullmatch(canonical):
             continue
         canonical = US_DUAL_CLASS_MAP.get(canonical, canonical)
-        if canonical in merged or canonical in seen:
+        if canonical in merged or canonical in active_misses or canonical in seen:
             continue
         seen.add(canonical)
         pending.append(canonical)
@@ -518,38 +574,60 @@ def resolve_dynamic_us_industries(
             break
 
     if not pending:
+        if dirty:
+            doc: dict[str, dict[str, str]] = {"industries": dict(sorted(dynamic.items()))}
+            if active_misses:
+                doc["misses"] = dict(sorted(active_misses.items()))
+            payload = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            try:
+                atomic_replace_bytes(dynamic_path, payload)
+            except OSError:
+                pass
         return merged
 
     api_key = _finnhub_key(env)
     fh_fn = finnhub_lookup or (lambda sym, key: _lookup_finnhub_industry(sym, key))
     sec_fn = sec_lookup or _lookup_sec_industry
     cik_map: dict[str, int] | None = None
-    added = False
 
     for idx, sym in enumerate(pending):
         if idx > 0 and delay_seconds > 0:
             time.sleep(delay_seconds)
         zh: str | None = None
+        fh_error = False
+        sec_error = False
         if api_key:
             try:
                 zh = fh_fn(sym, api_key)
             except (OSError, HTTPException, HTTPError, URLError, ValueError, KeyError, TypeError):
                 zh = None
+                fh_error = True
         if zh is None:
             if cik_map is None:
                 cik_map = _load_sec_ticker_to_cik(runtime, allow_network=True)
             if cik_map:
-                try:
-                    zh = sec_fn(sym, cik_map)
-                except (OSError, HTTPException, HTTPError, URLError, ValueError, KeyError, TypeError):
-                    zh = None
+                if sym in cik_map or sym.replace(".", "-") in cik_map:
+                    try:
+                        zh = sec_fn(sym, cik_map)
+                    except (OSError, HTTPException, HTTPError, URLError, ValueError, KeyError, TypeError):
+                        zh = None
+                        sec_error = True
+            else:
+                sec_error = True
         if zh:
             dynamic[sym] = zh
             merged[sym] = zh
-            added = True
+            active_misses.pop(sym, None)
+            dirty = True
+        elif (not api_key or not fh_error) and not sec_error:
+            active_misses[sym] = current_time.isoformat()
+            dirty = True
 
-    if added:
-        payload = (json.dumps({"industries": dict(sorted(dynamic.items()))}, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if dirty:
+        doc = {"industries": dict(sorted(dynamic.items()))}
+        if active_misses:
+            doc["misses"] = dict(sorted(active_misses.items()))
+        payload = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         try:
             atomic_replace_bytes(dynamic_path, payload)
         except OSError:

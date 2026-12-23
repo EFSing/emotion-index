@@ -28,7 +28,9 @@ from emotion_index.integrations.frozen_posts import has_session_capture, latest_
 from emotion_index.integrations.gdrive_sync import prune_raw_snapshots, sync_to_gdrive
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import notify_report
-from emotion_index.integrations.providers.cn_dragon_tiger import load_cn_dragon_tiger_window
+from emotion_index.integrations.providers.cn_dragon_tiger import (
+    configured_cn_extra_holidays, load_cn_dragon_tiger_window,
+)
 from emotion_index.integrations.research_export import POINT_IN_TIME
 from emotion_index.integrations.storage import (
     atomic_publish_bytes, atomic_publish_html, read_optional_bytes, remove_if_present,
@@ -111,13 +113,20 @@ def _build_summary(
         cn_names = load_cn_display_names()
         cn_prefixed_codes = load_cn_prefixed_display_codes()
         cn_extractor = CnTickerExtractor(cn_catalog)
+        cn_extra_holidays = configured_cn_extra_holidays()
         dragon_tiger_by_ticker = load_cn_dragon_tiger_window(
-            runtime, day, today=market_local_date(Market.CN, now), allow_fetch=is_live_today,
+            runtime,
+            day,
+            today=market_local_date(Market.CN, now),
+            allow_fetch=is_live_today,
+            extra_holidays=cn_extra_holidays,
         )
     else:
         us_candidates = [sym for item in scored.audit.eligible_posts for sym in item.post.tickers]
         if is_live_today and us_candidates:
-            industry_lookup = resolve_dynamic_us_industries(runtime, us_candidates, allow_network=True)
+            industry_lookup = resolve_dynamic_us_industries(
+                runtime, us_candidates, allow_network=True, now=now,
+            )
         else:
             industry_lookup = load_us_industry_catalog(runtime)
 

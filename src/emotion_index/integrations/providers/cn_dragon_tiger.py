@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from emotion_index.domain.holidays import is_market_trading_day
+from emotion_index.domain.holidays import is_market_trading_day, parse_holiday_dates
 from emotion_index.domain.market import Market
 from emotion_index.domain.ticker_extractor import normalize_cn_symbol
 from emotion_index.integrations.cn_catalog_sync import canonical_cn_code
@@ -33,6 +33,30 @@ def _hithink_api_key(env: Mapping[str, str] | None = None) -> str:
     if not key:
         key = source.get("HITHINK_FINANCE_API_KEY", "").strip()
     return key
+
+
+def configured_cn_extra_holidays(env: Mapping[str, str] | None = None) -> frozenset[date]:
+    source = os.environ if env is None else env
+    return parse_holiday_dates(
+        source.get("EMOTION_INDEX_CN_MARKET_HOLIDAYS", ""),
+        "EMOTION_INDEX_CN_MARKET_HOLIDAYS",
+    )
+
+
+def _iso_date_prefix(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    stripped = value.strip()
+    return stripped[:10] if len(stripped) >= 10 else ""
+
+
+def _is_valid_non_empty_day_doc(doc: object, expected_day: date) -> bool:
+    if not isinstance(doc, dict) or doc.get("non_trading_day"):
+        return False
+    if _iso_date_prefix(doc.get("trade_date")) != expected_day.isoformat():
+        return False
+    items = doc.get("items")
+    return isinstance(items, dict) and bool(items)
 
 
 def _safe_float(value: object) -> float | None:
@@ -127,8 +151,8 @@ def deduplicate_dragon_tiger_day_items(items: list[dict]) -> dict[str, dict]:
     return dict(sorted(merged.items()))
 
 
-def _parse_ths_items(payload: dict) -> tuple[bool, dict[str, dict]]:
-    """Return (non_trading_day, deduplicated_items_by_symbol)."""
+def _parse_ths_items(payload: dict, expected_day: date) -> tuple[bool, dict[str, dict]]:
+    """Return (non_trading_day, deduplicated_items_by_symbol) strictly matching expected_day."""
     code = payload.get("code")
     if code in (1002, "1002"):
         return True, {}
@@ -137,6 +161,9 @@ def _parse_ths_items(payload: dict) -> tuple[bool, dict[str, dict]]:
     data = payload.get("data")
     if not isinstance(data, dict):
         return False, {}
+    expected_iso = expected_day.isoformat()
+    if _iso_date_prefix(data.get("trade_date")) != expected_iso:
+        return False, {}
     raw_items = data.get("stock_items")
     if not isinstance(raw_items, list):
         return False, {}
@@ -144,6 +171,10 @@ def _parse_ths_items(payload: dict) -> tuple[bool, dict[str, dict]]:
     for item in raw_items:
         if not isinstance(item, dict):
             continue
+        item_td = item.get("trade_date")
+        if item_td is not None and str(item_td).strip():
+            if _iso_date_prefix(item_td) != expected_iso:
+                continue
         raw_sym = str(item.get("thscode") or item.get("ticker") or "").strip()
         rd = item.get("range_days")
         normalized.append({
@@ -165,7 +196,7 @@ def _fetch_ths_day(day: date, api_key: str, *, timeout: float = DEFAULT_TIMEOUT)
         headers={"X-api-key": api_key},
         timeout=timeout,
     )
-    non_trading, items = _parse_ths_items(payload)
+    non_trading, items = _parse_ths_items(payload, day)
     return {
         "trade_date": day.isoformat(),
         "source": "ths_fuyao",
@@ -181,6 +212,7 @@ def _infer_em_range_days(explanation: str) -> int:
 
 
 def _fetch_eastmoney_day(day: date, *, timeout: float = DEFAULT_TIMEOUT) -> dict:
+    expected_iso = day.isoformat()
     all_rows: list[dict] = []
     for page in range(1, MAX_EM_PAGES + 1):
         params = urlencode({
@@ -188,7 +220,7 @@ def _fetch_eastmoney_day(day: date, *, timeout: float = DEFAULT_TIMEOUT) -> dict
             "columns": "ALL",
             "pageSize": 200,
             "pageNumber": page,
-            "filter": f"(TRADE_DATE='{day.isoformat()}')",
+            "filter": f"(TRADE_DATE='{expected_iso}')",
         })
         payload = _http_get_json(f"{EM_LHB_URL}?{params}", timeout=timeout)
         result = payload.get("result")
@@ -199,6 +231,8 @@ def _fetch_eastmoney_day(day: date, *, timeout: float = DEFAULT_TIMEOUT) -> dict
             break
         for row in data:
             if not isinstance(row, dict):
+                continue
+            if _iso_date_prefix(row.get("TRADE_DATE")) != expected_iso:
                 continue
             secucode = str(row.get("SECUCODE") or row.get("SECURITY_CODE") or "").strip()
             explanation = str(row.get("EXPLANATION") or "").strip()
@@ -215,7 +249,7 @@ def _fetch_eastmoney_day(day: date, *, timeout: float = DEFAULT_TIMEOUT) -> dict
         if not isinstance(pages, int) or page >= pages or len(data) < 200:
             break
     return {
-        "trade_date": day.isoformat(),
+        "trade_date": expected_iso,
         "source": "eastmoney_fallback",
         "non_trading_day": False,
         "items": deduplicate_dragon_tiger_day_items(all_rows),
@@ -230,20 +264,26 @@ def fetch_cn_dragon_tiger_day(
     ths_fetcher: Callable[[date, str], dict] | None = None,
     em_fetcher: Callable[[date], dict] | None = None,
 ) -> dict | None:
-    """Fetch one day's dragon-tiger list (THS primary, Eastmoney fallback). Never raises on network failure."""
+    """Fetch one day's dragon-tiger list (THS primary, Eastmoney fallback).
+
+    Returns a non-trading-day marker directly for THS code 1002 without falling back.
+    Returns None when neither source yields valid non-empty records for `day`.
+    """
     api_key = _hithink_api_key(env)
     get_ths = ths_fetcher or (lambda d, k: _fetch_ths_day(d, k, timeout=timeout))
     get_em = em_fetcher or (lambda d: _fetch_eastmoney_day(d, timeout=timeout))
     if api_key:
         try:
             doc = get_ths(day, api_key)
-            if isinstance(doc, dict) and isinstance(doc.get("items"), dict):
+            if isinstance(doc, dict) and doc.get("non_trading_day"):
+                return doc
+            if _is_valid_non_empty_day_doc(doc, day):
                 return doc
         except (OSError, HTTPException, HTTPError, URLError, ValueError, KeyError, TypeError):
             pass
     try:
         doc = get_em(day)
-        if isinstance(doc, dict) and isinstance(doc.get("items"), dict):
+        if _is_valid_non_empty_day_doc(doc, day):
             return doc
     except (OSError, HTTPException, HTTPError, URLError, ValueError, KeyError, TypeError):
         return None
@@ -275,10 +315,7 @@ def _load_cached_day(cache_path: Path, expected_day: date) -> dict | None:
         return None
     try:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("trade_date") != expected_day.isoformat():
-            return None
-        items = data.get("items")
-        if not isinstance(items, dict):
+        if not _is_valid_non_empty_day_doc(data, expected_day):
             return None
         return data
     except (OSError, ValueError, TypeError):
@@ -345,29 +382,39 @@ def load_cn_dragon_tiger_window(
     allow_fetch: bool = True,
     count: int = DEFAULT_WINDOW_DAYS,
     env: Mapping[str, str] | None = None,
-    extra_holidays: frozenset[date] = frozenset(),
+    extra_holidays: frozenset[date] | None = None,
+    delay_seconds: float = 0.15,
     ths_fetcher: Callable[[date, str], dict] | None = None,
     em_fetcher: Callable[[date], dict] | None = None,
 ) -> dict[str, dict]:
     """Load strict PIT 5-trading-day CN dragon-tiger aggregation with atomic per-day caching.
 
-    Historical trading days (< report_date or report_date != today) are read strictly from cache
-    so historical replays never trigger redundant API requests or lookahead.
+    When `allow_fetch=True`, any missing cached trading day in the window (<= report_date and
+    <= today when provided) is fetched on demand. Already-cached days are never re-fetched,
+    and empty, non-trading-day, or error responses are never persisted to disk.
     """
     cache_dir = runtime / "cache" / "cn_dragon_tiger"
-    window_days = recent_cn_trading_days(report_date, count=count, extra_holidays=extra_holidays)
+    effective_holidays = (
+        configured_cn_extra_holidays(env) if extra_holidays is None else extra_holidays
+    )
+    window_days = recent_cn_trading_days(report_date, count=count, extra_holidays=effective_holidays)
     day_docs: dict[str, dict] = {}
+    fetched_any = False
     for day in window_days:
         cache_path = cache_dir / f"{day.isoformat()}.json"
         cached = _load_cached_day(cache_path, day)
         if cached is not None:
             day_docs[day.isoformat()] = cached
             continue
-        if allow_fetch and today is not None and day == report_date and day == today:
+        if allow_fetch and day <= report_date and (today is None or day <= today):
+            if fetched_any and delay_seconds > 0:
+                time.sleep(delay_seconds)
+            fetched_any = True
             fetched = fetch_cn_dragon_tiger_day(
                 day, env=env, ths_fetcher=ths_fetcher, em_fetcher=em_fetcher,
             )
-            if fetched is not None:
+            if _is_valid_non_empty_day_doc(fetched, day):
+                assert fetched is not None
                 day_docs[day.isoformat()] = fetched
                 try:
                     payload = (json.dumps(fetched, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
