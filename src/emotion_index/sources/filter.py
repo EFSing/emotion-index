@@ -13,6 +13,7 @@ from emotion_index.domain.market import (
     Sector,
 )
 from emotion_index.domain.models import ObservationWindow, SocialPost, SourceAuditSummary
+from emotion_index.domain.ticker_extractor import cn_symbol_variants
 
 
 def filter_point_in_time_posts(
@@ -63,7 +64,14 @@ def filter_point_in_time_posts(
 
 def route_market_post(post: SocialPost, sectors: MarketSectors) -> MarketPost:
     """Prefer a unique exact symbol match, then try the configured style keywords."""
-    symbols = {ticker.strip().upper() for ticker in post.tickers}
+    symbols: set[str] = set()
+    for ticker in post.tickers:
+        upper = ticker.strip().upper()
+        if not upper:
+            continue
+        symbols.add(upper)
+        if sectors.market is Market.CN:
+            symbols.update(cn_symbol_variants(upper))
     matches = {
         sector for symbol, sector in sectors.by_symbol
         if symbol in symbols and sector is not Sector.BROAD_MARKET

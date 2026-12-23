@@ -92,6 +92,7 @@ def _live_rows(
                 "published_at": post.published_at.isoformat(), "available_at": post.available_at.isoformat(),
                 "content_hash": key, "routed_sector": route_market_post(post, sectors).sector.value,
                 "was_llm_scored": scored_keys[key],
+                "exclude_from_market_index": int(post.exclude_from_market_index),
             }
 
         if summary is None or summary["session"] == "close":

@@ -8,6 +8,7 @@ from statistics import fmean
 
 from emotion_index.domain.market import (
     CalibrationStatus,
+    DirectionBreakdown,
     EmotionState,
     Market,
     MarketPost,
@@ -79,6 +80,36 @@ def compute_peer_calibrations(
         else:
             calibrations[target] = (CalibrationStatus.WARMUP_EXCLUDED, len(diffs), None)
     return calibrations
+
+
+def compute_direction_breakdown(states: list[EmotionState]) -> DirectionBreakdown:
+    scored_count = len(states)
+    if scored_count == 0:
+        return DirectionBreakdown()
+    bullish = states.count(EmotionState.EUPHORIA_FOMO) + states.count(EmotionState.OPTIMISTIC)
+    neutral = states.count(EmotionState.NEUTRAL)
+    bearish = states.count(EmotionState.ANXIOUS) + states.count(EmotionState.PANIC_CAPITULATION)
+    if neutral == 0:
+        bullish_ratio = round(bullish / scored_count, 4)
+        bearish_ratio = round(max(0.0, 1.0 - bullish_ratio), 4)
+        neutral_ratio = 0.0
+    else:
+        bullish_ratio = round(bullish / scored_count, 4)
+        bearish_ratio = round(bearish / scored_count, 4)
+        neutral_ratio = round(max(0.0, 1.0 - bullish_ratio - bearish_ratio), 4)
+    directional_count = bullish + bearish
+    directional_bull_ratio = round(bullish / directional_count, 4) if directional_count > 0 else None
+    return DirectionBreakdown(
+        scored_count=scored_count,
+        bullish_count=bullish,
+        neutral_count=neutral,
+        bearish_count=bearish,
+        bullish_ratio=bullish_ratio,
+        neutral_ratio=neutral_ratio,
+        bearish_ratio=bearish_ratio,
+        directional_count=directional_count,
+        directional_bull_ratio=directional_bull_ratio,
+    )
 
 
 def _summarize_text(
@@ -173,6 +204,7 @@ def _summarize_text(
         flags=flags,
         source_polarities=tuple(sorted(raw_polarities.items())),
         platform_calibrations=tuple(calibration_records),
+        direction_breakdown=compute_direction_breakdown(states),
     )
 
 
@@ -197,7 +229,10 @@ def aggregate_market_text(
     if any(item.post.platform.lower() not in platforms for item in audit.eligible_posts):
         raise ValueError("eligible posts must use configured platforms")
 
-    eligible = set(audit.eligible_posts)
+    main_posts = tuple(
+        item for item in audit.eligible_posts if not item.post.exclude_from_market_index
+    )
+    eligible = set(main_posts)
     eligible_scores: dict[MarketPost, PostSentiment] = {}
     for score in scores:
         item = score.market_post
@@ -211,11 +246,11 @@ def aggregate_market_text(
         audit.market, trading_date, audit.window.cutoff_at, weights, platform_history,
     )
 
-    buckets = (_summarize_text(Sector.BROAD_MARKET, audit.eligible_posts, eligible_scores, weights, calibrations),)
+    buckets = (_summarize_text(Sector.BROAD_MARKET, main_posts, eligible_scores, weights, calibrations),)
     buckets += tuple(
         _summarize_text(
             sector,
-            tuple(item for item in audit.eligible_posts if _effective_sector(item, eligible_scores) == sector),
+            tuple(item for item in main_posts if _effective_sector(item, eligible_scores) == sector),
             eligible_scores,
             weights,
             calibrations,

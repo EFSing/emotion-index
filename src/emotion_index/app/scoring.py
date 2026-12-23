@@ -28,6 +28,38 @@ from emotion_index.sources.filter import route_market_post, select_market_posts
 DEEPSEEK_MODE = "DEEPSEEK"
 QUOTA_UNAVAILABLE = "DEEPSEEK_DAILY_QUOTA_EXHAUSTED_OR_ALREADY_SUBMITTED"
 SECTOR_SLOTS_AT_DEFAULT_LIMIT = 35
+DEFAULT_DYNAMIC_SCORING_BUDGET = 60
+
+
+def _select_dynamic_round_robin(
+    posts: tuple[MarketPost, ...], budget: int,
+) -> tuple[MarketPost, ...]:
+    """Select dynamic-ticker posts round-robin across tickers so no single ticker dominates."""
+    if budget <= 0 or not posts:
+        return ()
+    if len(posts) <= budget:
+        return tuple(sorted(posts, key=_rank_key))
+    by_ticker: dict[str, list[MarketPost]] = {}
+    for item in sorted(posts, key=_rank_key):
+        ticker = item.post.tickers[0] if item.post.tickers else "_OTHER"
+        by_ticker.setdefault(ticker, []).append(item)
+    # Order tickers by total post count desc, then ticker asc
+    ticker_order = sorted(by_ticker, key=lambda t: (-len(by_ticker[t]), t))
+    chosen: list[MarketPost] = []
+    idx = 0
+    while len(chosen) < budget:
+        added_any = False
+        for ticker in ticker_order:
+            bucket = by_ticker[ticker]
+            if idx < len(bucket):
+                chosen.append(bucket[idx])
+                added_any = True
+                if len(chosen) >= budget:
+                    break
+        if not added_any:
+            break
+        idx += 1
+    return tuple(chosen)
 
 
 def _rank_key(item: MarketPost) -> tuple[float, float, str, str]:
@@ -202,12 +234,16 @@ def collect_market_scores(
     cutoff_at: datetime | None = None, window_start: datetime | None = None,
     daily_limit: int | None = None, allow_peak: bool = False,
     client: DeepSeekClient | None = None, latest_observation: datetime | None = None,
-    session: str = "capture",
+    session: str = "capture", dynamic_scoring_budget: int | None = None,
 ) -> ScoreRun:
     if daily_limit is None:
         daily_limit = configured_daily_limit()
     if type(daily_limit) is not int or daily_limit <= 0:
         raise ValueError("--daily-limit 必须为正整数。")
+    if dynamic_scoring_budget is None:
+        dynamic_scoring_budget = DEFAULT_DYNAMIC_SCORING_BUDGET
+    if type(dynamic_scoring_budget) is not int or dynamic_scoring_budget < 0:
+        raise ValueError("dynamic_scoring_budget 必须为非负整数。")
     weights, sectors = load_market_config(market)
     raw_market = runtime / "data" / "raw" / market.value
     day = capture_date or latest_capture_date(raw_market)
@@ -240,8 +276,11 @@ def collect_market_scores(
     )
     unique_posts = _deduplicate(posts)
     audit = select_market_posts(window, tuple(route_market_post(post, sectors) for post in unique_posts), weights)
+    main_eligible = tuple(item for item in audit.eligible_posts if not item.post.exclude_from_market_index)
+    dynamic_eligible = tuple(item for item in audit.eligible_posts if item.post.exclude_from_market_index)
+
     groups: dict[str, list[MarketPost]] = {}
-    for item in audit.eligible_posts:
+    for item in main_eligible:
         key = content_hash(item.post.platform, normalize_text(item.post.text))
         groups.setdefault(key, []).append(item)
     representative_keys = {
@@ -254,12 +293,34 @@ def collect_market_scores(
         for item in chosen
     }
 
+    dyn_groups: dict[str, list[MarketPost]] = {}
+    for item in dynamic_eligible:
+        key = content_hash(item.post.platform, normalize_text(item.post.text))
+        dyn_groups.setdefault(key, []).append(item)
+    dyn_rep_keys = {
+        min(items, key=lambda item: (item.post.available_at, _rank_key(item))): key
+        for key, items in dyn_groups.items()
+    }
+    dyn_chosen = _select_dynamic_round_robin(tuple(dyn_rep_keys), dynamic_scoring_budget)
+    dyn_requests = {
+        dyn_rep_keys[item]: (item.post.platform, normalize_text(item.post.text))
+        for item in dyn_chosen
+    }
+
     scores, cache_hits, submitted, unavailable, quota_skipped = {}, frozenset(), 0, None, frozenset()
-    if requests:
+    dyn_scores, dyn_cache_hits, dyn_submitted, dyn_quota_skipped = {}, frozenset(), 0, frozenset()
+    ds_client = client or DeepSeekClient()
+    if requests or dyn_requests:
         with ScoreCache(runtime / "cache" / "llm_scores.sqlite") as cache:
-            scores, cache_hits, submitted, unavailable, quota_skipped = _deepseek_scores(
-                cache, client or DeepSeekClient(), market, requests, daily_limit, allow_peak,
-            )
+            if requests:
+                scores, cache_hits, submitted, unavailable, quota_skipped = _deepseek_scores(
+                    cache, ds_client, market, requests, daily_limit, allow_peak,
+                )
+            if dyn_requests:
+                dyn_scores, dyn_cache_hits, dyn_submitted, _, dyn_quota_skipped = _deepseek_scores(
+                    cache, ds_client, market, dyn_requests, daily_limit + dynamic_scoring_budget, allow_peak,
+                )
+
     records = []
     sentiments = []
     for representative in chosen:
@@ -283,27 +344,57 @@ def collect_market_scores(
                 "is_sarcasm": sentiment.is_sarcasm, "confidence": sentiment.confidence,
                 "reason_short": sentiment.reason_short,
             })
+
+    dyn_records = []
+    for representative in dyn_chosen:
+        key = dyn_rep_keys[representative]
+        if key in dyn_quota_skipped:
+            continue
+        score = dyn_scores.get(key) or scores.get(key)
+        result = score.for_post(representative) if score is not None else score_post(representative)
+        for item in dyn_groups[key]:
+            sentiment = replace(result, market_post=item, sector=score.sector if score is not None else item.sector)
+            sentiments.append(sentiment)
+            dyn_records.append({
+                "platform": item.post.platform, "post_id": item.post.post_id,
+                "published_at": item.post.published_at.isoformat(), "available_at": item.post.available_at.isoformat(),
+                "native_sentiment": item.post.native_sentiment,
+                "routed_sector": item.sector.value,
+                "scoring_mode": DEEPSEEK_MODE if score is not None else LEXICON_MODE,
+                "cache_hit": key in dyn_cache_hits or key in cache_hits,
+                "polarity": sentiment.polarity,
+                "emotion_state": sentiment.emotion_state.value,
+                "sector": sentiment.sector.value if sentiment.sector is not None else None,
+                "is_sarcasm": sentiment.is_sarcasm, "confidence": sentiment.confidence,
+                "reason_short": sentiment.reason_short,
+                "exclude_from_market_index": True,
+            })
+
     degraded = sum(record["scoring_mode"] == LEXICON_MODE for record in records)
     mode = LEXICON_MODE if degraded else DEEPSEEK_MODE if records else "NO_POSTS"
-    pre_routes = Counter(item.sector for item in audit.eligible_posts)
-    native_tags = Counter(item.post.native_sentiment for item in audit.eligible_posts)
+    pre_routes = Counter(item.sector for item in main_eligible)
+    native_tags = Counter(item.post.native_sentiment for item in main_eligible)
     document = {
         "schema_version": 1, "market": market.value, "capture_date": day.isoformat(),
         "window_start": window.window_start.isoformat(), "cutoff_at": window.cutoff_at.isoformat(),
-        "scoring_mode": mode, "scores": records,
+        "scoring_mode": mode, "scores": [*records, *dyn_records],
         "audit": {
             "scoring_mode": mode, "model_name": MODEL_NAME, "prompt_version": PROMPT_VERSION,
             "lexicon_model": LEXICON_MODEL if degraded else None,
-            "fallback_reason": unavailable, "daily_limit": daily_limit, "eligible_posts": len(audit.eligible_posts),
+            "fallback_reason": unavailable, "daily_limit": daily_limit, "eligible_posts": len(main_eligible),
             "alert_flags": ["DEEPSEEK_FALLBACK"] if degraded and unavailable != QUOTA_UNAVAILABLE else [],
             "allow_peak": allow_peak,
-            "selected_posts": len(records), "unselected_posts": len(audit.eligible_posts) - len(records),
+            "selected_posts": len(records), "unselected_posts": len(main_eligible) - len(records),
             "cache_hits": sum(record["cache_hit"] for record in records), "submitted_texts": submitted,
             "degraded_posts": degraded, "late_unavailable_count": audit.late_unavailable_count,
             "out_of_window_count": audit.out_of_window_count, "duplicate_posts": len(posts) - len(unique_posts),
             "sector_pre_routed_counts": {sector.value: pre_routes[sector] for sector in Sector},
-            "deduplicated_same_text_count": len(audit.eligible_posts) - len(groups),
+            "deduplicated_same_text_count": len(main_eligible) - len(groups),
             "native_sentiment_counts": {tag: native_tags[tag] for tag in ("BULLISH", "BEARISH")},
+            "dynamic_eligible_posts": len(dynamic_eligible),
+            "dynamic_selected_posts": len(dyn_records),
+            "dynamic_submitted_texts": dyn_submitted,
+            "dynamic_scoring_budget": dynamic_scoring_budget,
             "sources": sources,
             "apewisdom_heat": load_apewisdom_heat(
                 raw_market, load_days, cutoff_at, sectors, window_start=window.window_start,

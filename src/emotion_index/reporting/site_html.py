@@ -75,6 +75,79 @@ def _fmt_int(value: Any) -> str:
     return f"{int(round(float(value))):,}" if _is_num(value) else "—"
 
 
+def _fmt_zh_count(value: Any) -> str:
+    if not _is_num(value):
+        return "—"
+    n = float(value)
+    if abs(n) >= 1e12:
+        return f"{n / 1e12:.2f}".rstrip("0").rstrip(".") + "万亿"
+    if abs(n) >= 1e8:
+        return f"{n / 1e8:.2f}".rstrip("0").rstrip(".") + "亿"
+    if abs(n) >= 1e4:
+        return f"{n / 1e4:.1f}".rstrip("0").rstrip(".") + "万"
+    return f"{int(round(n)):,}"
+
+
+def _sector_tag_html(sec_code: Any) -> str:
+    code = str(sec_code or "").strip()
+    if code == "BROAD_MARKET":
+        return '<span class="micro-tag is-broad">大盘宽基</span>'
+    if code in SECTOR_NAMES:
+        return f'<span class="micro-tag is-sector">{_e(SECTOR_NAMES[code])}</span>'
+    return '<span class="micro-tag is-unclassified">其他/未归类</span>'
+
+
+def _render_direction_bar(breakdown: Any, *, show_sample_badge: bool = False) -> str:
+    if not isinstance(breakdown, Mapping):
+        return ""
+    scored = breakdown.get("scored_count")
+    if not _is_num(scored) or int(round(float(scored))) <= 0:
+        return ""
+    r_bull = breakdown.get("bullish_ratio")
+    r_neut = breakdown.get("neutral_ratio")
+    r_bear = breakdown.get("bearish_ratio")
+    if not (_is_num(r_bull) and _is_num(r_neut) and _is_num(r_bear)):
+        return ""
+    b = max(0.0, min(1.0, float(r_bull)))
+    n = max(0.0, min(1.0, float(r_neut)))
+    s = max(0.0, min(1.0, float(r_bear)))
+    total = b + n + s
+    if total <= 0.0:
+        return ""
+    wb, wn, ws = (b / total * 100.0), (n / total * 100.0), (s / total * 100.0)
+    scored_int = int(round(float(scored)))
+    low_sample_html = (
+        '<span class="dir-sample-warn">样本偏少</span>'
+        if show_sample_badge and scored_int < 15
+        else ""
+    )
+    segs = []
+    if wb > 0.0:
+        segs.append(f'<span class="dir-seg is-bull" style="width:{wb:.2f}%"></span>')
+    if wn > 0.0:
+        segs.append(f'<span class="dir-seg is-neut" style="width:{wn:.2f}%"></span>')
+    if ws > 0.0:
+        segs.append(f'<span class="dir-seg is-bear" style="width:{ws:.2f}%"></span>')
+    return (
+        '<div class="dir-bar-wrap">'
+        '<div class="dir-bar-head">'
+        '<span class="dir-bar-label">日频多空分布</span>'
+        f'<span class="dir-sample-meta"><span class="dir-sample-n tabular">n={scored_int:,}</span>{low_sample_html}</span>'
+        "</div>"
+        f'<div class="dir-bar-track" role="img" aria-label="看多 {round(b * 100)}%、中性 {round(n * 100)}%、看空 {round(s * 100)}%">'
+        f'{"".join(segs)}'
+        "</div>"
+        '<div class="dir-bar-readout">'
+        f'<span class="dir-stat is-bull"><i class="dir-dot"></i>看多 <strong>{round(b * 100)}%</strong></span>'
+        '<span class="dir-sep">·</span>'
+        f'<span class="dir-stat is-neut"><i class="dir-dot"></i>中性 <strong>{round(n * 100)}%</strong></span>'
+        '<span class="dir-sep">·</span>'
+        f'<span class="dir-stat is-bear"><i class="dir-dot"></i>看空 <strong>{round(s * 100)}%</strong></span>'
+        "</div>"
+        "</div>"
+    )
+
+
 def _fmt_beijing_time(iso_stamp: Any) -> str:
     if not isinstance(iso_stamp, str) or not iso_stamp.strip():
         return "—"
@@ -438,6 +511,7 @@ def _render_overview_market_card(market_key: str, mdata: Mapping[str, Any]) -> s
         "</div>"
         f"{weekend_close_html}"
         f"{_gauge_html(primary_score, band_cls)}"
+        f'{_render_direction_bar(latest.get("direction_breakdown"), show_sample_badge=False)}'
         '<div class="micro-tracks">'
         f'<div class="micro-track-box"><div class="micro-track-label">文本极性 Text</div>'
         f'<div class="micro-track-val">{_fmt_score(latest.get("text_emotion_index"))}</div></div>'
@@ -607,6 +681,7 @@ def _render_snapshot_core_cards(
         f"{_gauge_html(text, text_cls)}"
         f'<div class="kpi-facts"><span>狂热帖 {_fmt_pct(snap.get("euphoria_ratio"))}</span>'
         f'<span>恐慌帖 {_fmt_pct(snap.get("panic_ratio"))}</span></div>'
+        f'{_render_direction_bar(snap.get("direction_breakdown"), show_sample_badge=False)}'
         "</div>"
         f'{_explainer("各平台加权语义情绪分，直接反映市场参与者的主观冷热。", _explain_text_polarity(snap), text_cls)}'
         "</article>"
@@ -672,6 +747,7 @@ def _render_sector_cards(snap: Mapping[str, Any]) -> str:
             f'<div class="sector-metric-cell"><div class="sector-metric-k">有效帖数</div><div class="sector-metric-v">{_fmt_int(sec.get("post_count"))}</div></div>'
             f'<div class="sector-metric-cell"><div class="sector-metric-k">狂热 / 恐慌</div><div class="sector-metric-v">{_fmt_pct(sec.get("euphoria_ratio"), 0)} / {_fmt_pct(sec.get("panic_ratio"), 0)}</div></div>'
             "</div>"
+            f'{_render_direction_bar(sec.get("direction_breakdown"), show_sample_badge=True)}'
             f'<div class="sector-tickers"><span>代表标的：</span>{tickers}</div>'
             "</div>"
             f'{_explainer(f"覆盖：{sec.get("scope_zh") or "—"}。", _explain_sector(sec, is_weekend=is_weekend), band_cls)}'
@@ -756,7 +832,6 @@ def _render_apewisdom_block(snap: Mapping[str, Any]) -> str:
             elif diff < 0:
                 rank_note = f'<span class="td-sub">▼ {diff} (24h)</span>'
         sec_code = item.get("sector")
-        sec_label = "大盘宽基" if sec_code == "BROAD_MARKET" else SECTOR_NAMES.get(str(sec_code or ""), "—")
         chg = item.get("mentions_change_24h")
         chg_html = f'<span class="td-sub">{_fmt_signed(float(chg) * 100.0, "%")}</span>' if _is_num(chg) else ""
         name_zh = item.get("name_zh")
@@ -766,7 +841,7 @@ def _render_apewisdom_block(snap: Mapping[str, Any]) -> str:
             "<tr>"
             + _td("排名", f'<span class="td-title">#{_fmt_int(rank)}</span>{rank_note}', num=True)
             + _td("标的", f'<span class="td-title">{_e(item.get("ticker"))}</span><span class="td-sub">{_e(sub_name)}</span>')
-            + _td("风格归属", f'<span class="micro-tag">{_e(sec_label)}</span>')
+            + _td("风格归属", _sector_tag_html(sec_code))
             + _td("提及次数", f'<span class="td-title">{_fmt_int(item.get("mentions"))}</span>{chg_html}', num=True)
             + _td("点赞数", _fmt_int(item.get("upvotes")), num=True)
             + "</tr>"
@@ -777,6 +852,178 @@ def _render_apewisdom_block(snap: Mapping[str, Any]) -> str:
         '<thead><tr><th class="num">排名</th><th>标的代码与名称</th><th>风格归属</th>'
         '<th class="num">24h 提及</th><th class="num">点赞数</th></tr></thead>'
         f"<tbody>{tbody}</tbody></table></div>"
+    )
+
+
+def _consensus_name_html(item: Mapping[str, Any]) -> str:
+    code = str(item.get("display_code") or item.get("ticker") or "").strip()
+    name = str(item.get("name") or "").strip()
+    if name and name != code:
+        return f'<span class="consensus-name">{_e(name)}</span><span class="consensus-code tabular">{_e(code)}</span>'
+    return f'<span class="consensus-name tabular">{_e(code or name)}</span>'
+
+
+def _consensus_ratio_text(item: Mapping[str, Any], side: str) -> str:
+    display = item.get("ratio_display")
+    if isinstance(display, str) and display.strip():
+        return display.strip()
+    ratio = item.get("bull_ratio" if side == "bull" else "bear_ratio")
+    if not _is_num(ratio):
+        return "—"
+    rv = float(ratio)
+    return "> 95%" if rv > 0.95 else f"{round(rv * 100)}%"
+
+
+def _render_consensus_row(item: Mapping[str, Any], rank: int, side: str) -> str:
+    rank_cls = "consensus-rank is-top" if rank <= 3 else "consensus-rank"
+    reason = str(item.get("reason") or "").strip()
+    reason_html = f'<div class="consensus-reason">{_e(reason)}</div>' if reason else ""
+    ratio_text = _consensus_ratio_text(item, side)
+    n_count = _fmt_int(item.get("directional_count"))
+    return (
+        f'<li class="consensus-item is-{side}">'
+        '<div class="consensus-item-top">'
+        '<div class="consensus-item-left">'
+        f'<span class="{rank_cls} tabular">{rank}</span>'
+        f'<div class="consensus-name-wrap">{_consensus_name_html(item)}</div>'
+        "</div>"
+        '<div class="consensus-stat">'
+        f'<span class="consensus-ratio tabular">{_e(ratio_text)}</span>'
+        f'<span class="consensus-n tabular">n={n_count}</span>'
+        "</div>"
+        "</div>"
+        f"{reason_html}"
+        "</li>"
+    )
+
+
+def _render_contested_row(item: Mapping[str, Any]) -> str:
+    bull_pct = float(item["bull_pct"]) if _is_num(item.get("bull_pct")) else 50.0
+    bear_pct = float(item["bear_pct"]) if _is_num(item.get("bear_pct")) else max(0.0, 100.0 - bull_pct)
+    total = bull_pct + bear_pct
+    wb = (bull_pct / total * 100.0) if total > 0.0 else 50.0
+    ws = max(0.0, 100.0 - wb)
+    return (
+        '<li class="contested-item">'
+        f'<div class="consensus-name-wrap">{_consensus_name_html(item)}</div>'
+        '<div class="contested-right">'
+        f'<span class="contested-readout tabular"><span class="is-bull">{round(bull_pct)}% 多</span> / <span class="is-bear">{round(bear_pct)}% 空</span></span>'
+        f'<div class="contested-bar">'
+        f'<span class="contested-seg is-bull" style="width:{wb:.1f}%"></span>'
+        f'<span class="contested-seg is-bear" style="width:{ws:.1f}%"></span>'
+        "</div>"
+        "</div>"
+        "</li>"
+    )
+
+
+def _render_consensus_block(snap: Mapping[str, Any]) -> str:
+    footnote = (
+        '<p class="consensus-footnote">'
+        "基于全市场社区观点与动态热股通道统计（独立于主情绪指数），占比仅反映社区样本共识，不构成投资建议。"
+        "</p>"
+    )
+    raw = snap.get("bull_bear_consensus")
+    if not isinstance(raw, Mapping):
+        return (
+            '<div class="consensus-empty">'
+            '<div class="consensus-empty-title">本期暂无达标多空共识标的（样本积累中）</div>'
+            '<div class="consensus-empty-sub">该历史快照未包含近 5 日多空共识统计。</div>'
+            "</div>"
+            f"{footnote}"
+        )
+
+    bull_top = list(raw.get("bullish_top") or ())[:10]
+    bear_top = list(raw.get("bearish_top") or ())[:10]
+    contested_top = list(raw.get("contested_top") or ())[:5]
+    threshold_pct = round(float(raw.get("consensus_threshold") or 0.60) * 100)
+    min_posts = int(raw.get("min_directional_posts") or 5)
+    win_days = int(raw.get("window_trading_days") or 0)
+    win_start = raw.get("window_start")
+    win_end = raw.get("window_end")
+    bull_qual = int(raw.get("bullish_qualified_count") or len(bull_top))
+    bear_qual = int(raw.get("bearish_qualified_count") or len(bear_top))
+
+    if win_start and win_end:
+        day_suffix = f"（{win_days} 个交易日）" if 0 < win_days < 5 else ""
+        range_label = f"{win_start} — {win_end}{day_suffix}"
+    elif win_days > 0:
+        range_label = f"近 {win_days} 个交易日"
+    else:
+        range_label = "滚动观察窗积累中"
+
+    meta_bar = (
+        '<div class="consensus-meta">'
+        f'<span class="micro-tag is-accent tabular">{_e(range_label)}</span>'
+        f'<span class="micro-tag tabular">共识阈值 ≥ {threshold_pct}%</span>'
+        f'<span class="micro-tag tabular">观点门槛 ≥ {min_posts} 条</span>'
+        "</div>"
+    )
+    transparency = (
+        '<div class="consensus-transparency tabular">'
+        f'近 5 日抽样有效帖 <strong>{_fmt_zh_count(raw.get("sampled_posts"))}</strong> 篇 · '
+        f'入模打分 <strong>{_fmt_zh_count(raw.get("scored_posts"))}</strong> 篇 · '
+        f'有效多空观点 <strong>{_fmt_zh_count(raw.get("directional_posts"))}</strong> 篇'
+        "</div>"
+    )
+
+    if not bull_top and not bear_top and not contested_top:
+        return (
+            f"{meta_bar}"
+            '<div class="consensus-empty">'
+            '<div class="consensus-empty-title">本期暂无达标多空共识标的（样本积累中）</div>'
+            f'<div class="consensus-empty-sub">当前滚动窗口内尚无有效多空观点 ≥ {min_posts} 条的标的。</div>'
+            "</div>"
+            f"{transparency}"
+            f"{footnote}"
+        )
+
+    bull_badge = "TOP 10" if bull_qual > 10 else f"{bull_qual} 只达标"
+    bull_body = (
+        f'<ol class="consensus-list">{"".join(_render_consensus_row(item, i + 1, "bull") for i, item in enumerate(bull_top))}</ol>'
+        if bull_top
+        else f'<div class="consensus-col-empty">本期无 ≥{threshold_pct}% 集中看多标的</div>'
+    )
+    bear_body = (
+        f'<ol class="consensus-list">{"".join(_render_consensus_row(item, i + 1, "bear") for i, item in enumerate(bear_top))}</ol>'
+        if bear_top
+        else f'<div class="consensus-col-empty">本期无 ≥{threshold_pct}% 集中看空标的</div>'
+    )
+    contested_body = (
+        f'<ul class="contested-list">{"".join(_render_contested_row(item) for item in contested_top)}</ul>'
+        if contested_top
+        else '<div class="consensus-col-empty is-compact">本期无高热度显著分歧标的</div>'
+    )
+
+    return (
+        f"{meta_bar}"
+        '<div class="consensus-grid">'
+        '<div class="consensus-col consensus-col-bull">'
+        '<div class="consensus-col-head">'
+        '<div class="consensus-col-title"><span class="consensus-dot is-bull"></span><span>集中看多</span><span class="consensus-col-en">Bullish Consensus</span></div>'
+        f'<span class="consensus-count-pill is-bull tabular">{_e(bull_badge)}</span>'
+        "</div>"
+        f"{bull_body}"
+        "</div>"
+        '<div class="consensus-right-stack">'
+        '<div class="consensus-col consensus-col-bear">'
+        '<div class="consensus-col-head">'
+        '<div class="consensus-col-title"><span class="consensus-dot is-bear"></span><span>集中看空</span><span class="consensus-col-en">Bearish Consensus</span></div>'
+        f'<span class="consensus-count-pill is-bear tabular">{bear_qual} 只达标</span>'
+        "</div>"
+        f"{bear_body}"
+        "</div>"
+        '<div class="consensus-col consensus-col-contested">'
+        '<div class="consensus-col-head">'
+        '<div class="consensus-col-title"><span class="consensus-dot is-contested"></span><span>热度高、分歧大</span><span class="consensus-col-en">High-Buzz Contested</span></div>'
+        '<span class="consensus-count-pill is-contested">候选关注</span>'
+        "</div>"
+        f"{contested_body}"
+        "</div>"
+        "</div>"
+        "</div>"
+        f"{transparency}"
+        f"{footnote}"
     )
 
 
@@ -917,6 +1164,15 @@ def _render_market_tab(market_key: str, mdata: Mapping[str, Any]) -> str:
         "</div></div>"
         f'<div id="sectors-grid-{mk}" class="grid-2">{_render_sector_cards(snap)}</div>'
         "</section>"
+        '<section class="module consensus-module" style="margin-top:16px" aria-label="近 5 日情绪多空共识榜">'
+        '<div class="module-head"><div class="module-head-main">'
+        '<div class="module-title-row"><h3>近 5 日情绪多空共识榜</h3>'
+        '<span class="module-en">5-Day Bull / Bear Consensus</span></div>'
+        '<p class="module-subtitle">聚合滚动 5 个交易日跨通道有效观点，识别社区高度共识与显著分歧标的。</p>'
+        "</div></div>"
+        f'<div id="consensus-wrap-{mk}">{_render_consensus_block(snap)}</div>'
+        "</section>"
+        f"{apewisdom_section}"
         '<section class="module" style="margin-top:16px">'
         '<div class="module-head"><div class="module-head-main">'
         '<div class="module-title-row"><h3>来源平台权重与采集明细</h3>'
@@ -925,7 +1181,6 @@ def _render_market_tab(market_key: str, mdata: Mapping[str, Any]) -> str:
         "</div></div>"
         f'<div id="platforms-wrap-{mk}">{_render_platforms_block(market_key, snap)}</div>'
         "</section>"
-        f"{apewisdom_section}"
         "</div>"
     )
 

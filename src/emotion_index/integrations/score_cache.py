@@ -11,7 +11,9 @@ from hashlib import sha256
 from pathlib import Path
 
 from emotion_index.domain.market import Market
-from emotion_index.integrations.deepseek_client import MODEL_NAME, PROMPT_VERSION, DeepSeekScore
+from emotion_index.integrations.deepseek_client import (
+    ATTRIBUTION_PROMPT_VERSION, MODEL_NAME, PROMPT_VERSION, DeepSeekScore,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS llm_scores (
@@ -29,6 +31,15 @@ CREATE TABLE IF NOT EXISTS llm_submissions (
     model_name TEXT NOT NULL,
     PRIMARY KEY (request_day, market, content_hash, prompt_version, model_name),
     UNIQUE (request_day, content_hash, prompt_version, model_name)
+);
+CREATE TABLE IF NOT EXISTS consensus_attributions (
+    market TEXT NOT NULL,
+    as_of_date TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    attributions_json TEXT NOT NULL,
+    PRIMARY KEY (market, as_of_date, payload_hash, prompt_version, model_name)
 );
 """
 
@@ -125,3 +136,33 @@ class ScoreCache:
                 if cursor.rowcount:
                     accepted.append(key)
         return tuple(accepted)
+
+    def get_consensus_attributions(
+        self, market: Market, as_of_date: str, payload_hash: str,
+    ) -> dict[str, str] | None:
+        if self.connection is None:
+            return None
+        try:
+            row = self.connection.execute(
+                "SELECT attributions_json FROM consensus_attributions "
+                "WHERE market=? AND as_of_date=? AND payload_hash=? AND prompt_version=? AND model_name=?",
+                (market.value, as_of_date, payload_hash, ATTRIBUTION_PROMPT_VERSION, MODEL_NAME),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if not row:
+            return None
+        loaded = json.loads(row[0])
+        return {str(k): str(v) for k, v in loaded.items()} if isinstance(loaded, dict) else None
+
+    def store_consensus_attributions(
+        self, market: Market, as_of_date: str, payload_hash: str, attributions: dict[str, str],
+    ) -> None:
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO consensus_attributions VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                (
+                    market.value, as_of_date, payload_hash, ATTRIBUTION_PROMPT_VERSION, MODEL_NAME,
+                    json.dumps(attributions, ensure_ascii=False),
+                ),
+            )

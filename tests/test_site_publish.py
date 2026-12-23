@@ -578,3 +578,206 @@ class SiteHtmlRenderTests(unittest.TestCase):
                 if name == "empty":
                     self.assertIn("双市场暂无极端情绪或背离警报", main_body)
 
+    def test_apewisdom_unclassified_direction_bar_and_dual_market_consensus(self):
+        us_close = {
+            **summary("US", CLOSE, score=63),
+            "scoring_mode": "DEEPSEEK",
+            "direction_breakdown": {
+                "scored_count": 48, "bullish_count": 28, "neutral_count": 10, "bearish_count": 10,
+                "bullish_ratio": 0.5833, "neutral_ratio": 0.2083, "bearish_ratio": 0.2083,
+                "directional_count": 38, "directional_bull_ratio": 0.7368,
+            },
+            "sectors": {
+                code: {
+                    **summary("US", CLOSE, score=63)["sectors"][code],
+                    "direction_breakdown": (
+                        {
+                            "scored_count": 20, "bullish_count": 12, "neutral_count": 4, "bearish_count": 4,
+                            "bullish_ratio": 0.6, "neutral_ratio": 0.2, "bearish_ratio": 0.2,
+                            "directional_count": 16, "directional_bull_ratio": 0.75,
+                        } if code == "TECH_GROWTH" else {
+                            "scored_count": 0, "bullish_count": 0, "neutral_count": 0, "bearish_count": 0,
+                            "bullish_ratio": 0.0, "neutral_ratio": 0.0, "bearish_ratio": 0.0,
+                            "directional_count": 0, "directional_bull_ratio": None,
+                        } if code == "DEFENSIVE_DIVIDEND" else {
+                            "scored_count": 8, "bullish_count": 5, "neutral_count": 1, "bearish_count": 2,
+                            "bullish_ratio": 0.625, "neutral_ratio": 0.125, "bearish_ratio": 0.25,
+                            "directional_count": 7, "directional_bull_ratio": 0.7143,
+                        }
+                    ),
+                }
+                for code in SECTOR_ORDER
+            },
+            "bull_bear_consensus": {
+                "window_start": "2026-12-01", "window_end": "2026-12-04", "window_trading_days": 4,
+                "consensus_threshold": 0.60, "min_directional_posts": 5,
+                "sampled_posts": 12400, "scored_posts": 1820, "directional_posts": 1140,
+                "bullish_qualified_count": 12, "bearish_qualified_count": 1,
+                "attribution_source": "DEEPSEEK",
+                "bullish_top": [
+                    {
+                        "ticker": "GOOGL", "display_code": "GOOGL", "name": "谷歌母公司 A 类股",
+                        "sector": "TECH_GROWTH", "total_mentions": 32, "scored_count": 25,
+                        "bullish_count": 20, "bearish_count": 0, "neutral_count": 5, "directional_count": 20,
+                        "bull_ratio": 1.0, "bear_ratio": 0.0, "bull_pct": 100.0, "bear_pct": 0.0,
+                        "ratio_display": "> 95%", "reason": "云业务增速超预期叠加AI变现改善",
+                    },
+                    {
+                        "ticker": "DTE", "display_code": "DTE", "name": "DTE",
+                        "sector": "UNCLASSIFIED", "total_mentions": 9, "scored_count": 7,
+                        "bullish_count": 5, "bearish_count": 1, "neutral_count": 1, "directional_count": 6,
+                        "bull_ratio": 0.8333, "bear_ratio": 0.1667, "bull_pct": 83.3, "bear_pct": 16.7,
+                        "ratio_display": "83%", "reason": "电网负荷增长带动公用事业预期",
+                    },
+                ],
+                "bearish_top": [
+                    {
+                        "ticker": "INTC", "display_code": "INTC", "name": "英特尔",
+                        "sector": "TECH_GROWTH", "total_mentions": 15, "scored_count": 12,
+                        "bullish_count": 2, "bearish_count": 8, "neutral_count": 2, "directional_count": 10,
+                        "bull_ratio": 0.2, "bear_ratio": 0.8, "bull_pct": 20.0, "bear_pct": 80.0,
+                        "ratio_display": "80%", "reason": "代工亏损与市场份额承压",
+                    },
+                ],
+                "contested_top": [
+                    {
+                        "ticker": "TSLA", "display_code": "TSLA", "name": "特斯拉",
+                        "sector": "HIGH_BETA_THEME", "total_mentions": 40, "scored_count": 30,
+                        "bullish_count": 11, "bearish_count": 10, "neutral_count": 9, "directional_count": 21,
+                        "bull_ratio": 0.5238, "bear_ratio": 0.4762, "bull_pct": 52.4, "bear_pct": 47.6,
+                    },
+                ],
+            },
+            "audit": {
+                "scoring": {"sources": {"stocktwits": {"status": "VERIFIED", "parsed_posts": 48, "batches_loaded": 2}}},
+                "anchor": {"status": "VERIFIED", "eligible_observations": ["SPY"]},
+                "apewisdom_heat": {
+                    "tickers": [
+                        {"ticker": "GOOG", "name": "Alphabet", "rank": 1, "mentions": 120, "upvotes": 500, "sector": "BROAD_MARKET"},
+                        {"ticker": "DTE", "name": "DTE Energy", "rank": 2, "mentions": 80, "upvotes": 300, "sector": "BROAD_MARKET"},
+                        {"ticker": "ASTS", "name": "AST SpaceMobile", "rank": 3, "mentions": 70, "upvotes": 260, "sector": "UNKNOWN_CAT"},
+                        {"ticker": "VOO", "name": "Vanguard S&P 500", "rank": 4, "mentions": 60, "upvotes": 200, "sector": "BROAD_MARKET"},
+                    ],
+                },
+            },
+        }
+        # Legacy US snapshot (no direction_breakdown, no bull_bear_consensus)
+        us_legacy = summary("US", PREV, score=52)
+        cn_close = {
+            **summary("CN", CLOSE, score=58),
+            "scoring_mode": "DEEPSEEK",
+            "direction_breakdown": {
+                "scored_count": 30, "bullish_count": 15, "neutral_count": 6, "bearish_count": 9,
+                "bullish_ratio": 0.5, "neutral_ratio": 0.2, "bearish_ratio": 0.3,
+                "directional_count": 24, "directional_bull_ratio": 0.625,
+            },
+            "bull_bear_consensus": {
+                "window_start": "2026-11-30", "window_end": "2026-12-04", "window_trading_days": 5,
+                "consensus_threshold": 0.60, "min_directional_posts": 5,
+                "sampled_posts": 860, "scored_posts": 620, "directional_posts": 410,
+                "bullish_qualified_count": 1, "bearish_qualified_count": 0,
+                "attribution_source": "DEEPSEEK",
+                "bullish_top": [
+                    {
+                        "ticker": "SH600519", "display_code": "600519", "name": "贵州茅台",
+                        "sector": "UNCLASSIFIED", "total_mentions": 18, "scored_count": 14,
+                        "bullish_count": 9, "bearish_count": 2, "neutral_count": 3, "directional_count": 11,
+                        "bull_ratio": 0.8182, "bear_ratio": 0.1818, "bull_pct": 81.8, "bear_pct": 18.2,
+                        "ratio_display": "82%", "reason": "旺季动销企稳叠加分红预期增强",
+                    },
+                ],
+                "bearish_top": [],
+                "contested_top": [],
+            },
+        }
+        # Cold-start CN snapshot with empty consensus lists
+        cn_empty_consensus = {
+            **summary("CN", PREV, score=50),
+            "bull_bear_consensus": {
+                "window_start": "2026-12-03", "window_end": "2026-12-03", "window_trading_days": 1,
+                "consensus_threshold": 0.60, "min_directional_posts": 5,
+                "sampled_posts": 12, "scored_posts": 8, "directional_posts": 4,
+                "bullish_qualified_count": 0, "bearish_qualified_count": 0,
+                "attribution_source": "NONE",
+                "bullish_top": [], "bearish_top": [], "contested_top": [],
+            },
+        }
+        us_sectors = {"GOOG": "TECH_GROWTH", "GOOGL": "TECH_GROWTH", "VOO": "BROAD_MARKET", "SPY": "BROAD_MARKET"}
+        model = view(
+            [us_close, us_legacy],
+            [cn_close, cn_empty_consensus],
+            us_sectors=us_sectors,
+        )
+        html = render_site_html(model)
+        public = build_public_site_summary(model)
+        approved_html, _ = validate_site_bundle(html, public)
+        rendered = approved_html.decode("utf-8")
+
+        # Unique DOM IDs
+        ids = self._collect_ids(rendered)
+        self.assertEqual(len(ids), len(set(ids)), f"Duplicate DOM IDs found: {ids}")
+
+        # 1) ApeWisdom sector tags: GOOG -> 科技成长, DTE/ASTS -> 其他/未归类, VOO -> 大盘宽基
+        ape_section = rendered.split('id="apewisdom-wrap-us"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("科技成长", ape_section)
+        self.assertIn("其他/未归类", ape_section)
+        self.assertIn("is-unclassified", ape_section)
+        self.assertIn("大盘宽基", ape_section)
+        self.assertEqual(ape_section.count("其他/未归类"), 2)
+        self.assertEqual(ape_section.count("大盘宽基"), 1)
+
+        # 2) Direction breakdown bar + sample badge rules
+        us_panel = rendered.split('id="panel-us"', 1)[1].split('id="panel-cn"', 1)[0]
+        us_sectors_html = us_panel.split('id="sectors-grid-us"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("日频多空分布", us_panel)
+        self.assertIn("看多", us_panel)
+        self.assertIn("中性", us_panel)
+        self.assertIn("看空", us_panel)
+        self.assertIn("n=20", us_sectors_html)
+        self.assertIn("n=8", us_sectors_html)
+        # TECH_GROWTH has n=20 (no warning), DEFENSIVE_DIVIDEND has n=0 (hidden), other 2 have n=8 (warned)
+        self.assertEqual(us_sectors_html.count("dir-sample-warn"), 2)
+        self.assertNotIn("n=0", us_sectors_html)
+
+        # 3) Module placement order: sectors -> consensus -> apewisdom (US) -> platforms
+        self.assertLess(us_panel.index('id="sectors-grid-us"'), us_panel.index('id="consensus-wrap-us"'))
+        self.assertLess(us_panel.index('id="consensus-wrap-us"'), us_panel.index('id="apewisdom-wrap-us"'))
+        self.assertLess(us_panel.index('id="apewisdom-wrap-us"'), us_panel.index('id="platforms-wrap-us"'))
+
+        cn_panel = rendered.split('id="panel-cn"', 1)[1].split('id="panel-health"', 1)[0]
+        self.assertLess(cn_panel.index('id="sectors-grid-cn"'), cn_panel.index('id="consensus-wrap-cn"'))
+        self.assertLess(cn_panel.index('id="consensus-wrap-cn"'), cn_panel.index('id="platforms-wrap-cn"'))
+
+        # 4) US consensus board contents & no duplicate code when name == display_code
+        us_cons = us_panel.split('id="consensus-wrap-us"', 1)[1].split("</section>", 1)[0]
+        for expected in (
+            "2026-12-01 — 2026-12-04（4 个交易日）",
+            "共识阈值 ≥ 60%", "观点门槛 ≥ 5 条", "TOP 10", "1 只达标", "候选关注",
+            "谷歌母公司 A 类股", "GOOGL", "&gt; 95%", "云业务增速超预期叠加AI变现改善",
+            "英特尔", "INTC", "80%", "特斯拉", "TSLA", "52% 多", "48% 空",
+            "1.2万", "1,820", "1,140",
+            "基于全市场社区观点与动态热股通道统计（独立于主情绪指数）",
+        ):
+            self.assertIn(expected, us_cons)
+        # DTE has no Chinese name, so must NOT render duplicate "DTE DTE"
+        self.assertNotIn('consensus-name">DTE</span><span class="consensus-code tabular">DTE</span>', us_cons)
+
+        # 5) CN consensus board contents + empty bearish state
+        cn_cons = cn_panel.split('id="consensus-wrap-cn"', 1)[1].split("</section>", 1)[0]
+        for expected in (
+            "2026-11-30 — 2026-12-04", "贵州茅台", "600519", "82%",
+            "本期无 ≥60% 集中看空标的", "本期无高热度显著分歧标的", "860", "620", "410",
+        ):
+            self.assertIn(expected, cn_cons)
+
+        # 6) Empty / legacy snapshot HTML safety
+        legacy_only = view([us_legacy], [cn_empty_consensus])
+        legacy_html = render_site_html(legacy_only)
+        validate_site_bundle(legacy_html, build_public_site_summary(legacy_only))
+        legacy_main = legacy_html.split("<main", 1)[1].split("</main>", 1)[0]
+        self.assertNotIn("NaN", legacy_main)
+        self.assertNotIn("undefined", legacy_main)
+        self.assertNotIn("dir-bar-wrap", legacy_main)
+        self.assertEqual(legacy_main.count("本期暂无达标多空共识标的（样本积累中）"), 2)
+        self.assertIn("该历史快照未包含近 5 日多空共识统计。", legacy_main)
+

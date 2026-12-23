@@ -1,12 +1,12 @@
 {
   "US": {
-    "BROAD_MARKET": ["SPY", "QQQ", "DIA"],
+    "BROAD_MARKET": ["SPY", "QQQ", "DIA", "VOO", "VTI", "VT"],
     "TECH_GROWTH": [
       "XLK", "SMH", "SOXX", "NVDA", "AAPL", "MSFT", "AVGO", "AMD", "TSM", "MU", "WDC", "STX",
-      "SNDK", "COHR", "LITE", "ALAB", "CRDO", "ANET", "GOOGL", "META", "AMZN"
+      "SNDK", "COHR", "LITE", "ALAB", "CRDO", "ANET", "GOOGL", "GOOG", "META", "AMZN", "NFLX"
     ],
     "CYCLICAL_FINANCE": ["XLF", "XLI", "XLE", "JPM", "GS", "BAC", "XOM", "CVX", "CAT", "FCX"],
-    "DEFENSIVE_DIVIDEND": ["XLU", "XLP", "SCHD", "TLT", "XLV", "PG", "NEE", "KO", "JNJ", "BRK.B"],
+    "DEFENSIVE_DIVIDEND": ["XLU", "XLP", "SCHD", "TLT", "XLV", "PG", "NEE", "KO", "JNJ", "BRK.B", "BRK.A"],
     "HIGH_BETA_THEME": ["IWM", "ARKK", "TSLA", "PLTR", "MSTR", "COIN", "HOOD", "SOXL", "RKLB", "SMCI"]
   },
   "CN": {
