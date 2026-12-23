@@ -109,6 +109,35 @@ def _calibrations(payload: Mapping) -> dict:
     return result
 
 
+def _direction_breakdown(payload: Mapping) -> dict | None:
+    raw = _mapping(payload.get("direction_breakdown"))
+    if not raw:
+        return None
+    scored_count = _count(raw.get("scored_count"))
+    bullish_count = _count(raw.get("bullish_count"))
+    neutral_count = _count(raw.get("neutral_count"))
+    bearish_count = _count(raw.get("bearish_count"))
+    directional_count = _count(raw.get("directional_count"))
+    if None in (scored_count, bullish_count, neutral_count, bearish_count, directional_count):
+        return None
+    bullish_ratio = _number(raw.get("bullish_ratio"), 0, 1)
+    neutral_ratio = _number(raw.get("neutral_ratio"), 0, 1)
+    bearish_ratio = _number(raw.get("bearish_ratio"), 0, 1)
+    if None in (bullish_ratio, neutral_ratio, bearish_ratio):
+        return None
+    return {
+        "scored_count": scored_count,
+        "bullish_count": bullish_count,
+        "neutral_count": neutral_count,
+        "bearish_count": bearish_count,
+        "bullish_ratio": bullish_ratio,
+        "neutral_ratio": neutral_ratio,
+        "bearish_ratio": bearish_ratio,
+        "directional_count": directional_count,
+        "directional_bull_ratio": _number(raw.get("directional_bull_ratio"), 0, 1),
+    }
+
+
 def _track(payload: Mapping) -> dict:
     raw_anchor = _mapping(payload.get("market_anchor"))
     anchor = _number(raw_anchor.get("anchor_score"), 0, 100)
@@ -125,6 +154,7 @@ def _track(payload: Mapping) -> dict:
         "volume_flag": _enum(payload.get("volume_flag"), FLAG_NAMES),
         "euphoria_ratio": _number(payload.get("euphoria_ratio"), 0, 1),
         "panic_ratio": _number(payload.get("panic_ratio"), 0, 1),
+        "direction_breakdown": _direction_breakdown(payload),
         "post_count": _count(payload.get("post_count")),
         "scored_post_count": _count(payload.get("scored_post_count")),
         "effective_weights": _weights(payload),
@@ -168,7 +198,7 @@ def _anchor_audit(raw: Mapping, market: str) -> dict:
     }
 
 
-def _apewisdom_top(raw: Mapping, limit: int) -> list[dict]:
+def _apewisdom_top(raw: Mapping, limit: int, us_sectors: Mapping[str, str] | None = None) -> list[dict]:
     top = []
     for item in _items(raw.get("tickers"))[:limit]:
         row = _mapping(item)
@@ -179,11 +209,15 @@ def _apewisdom_top(raw: Mapping, limit: int) -> list[dict]:
         name = unescape(name).strip() if isinstance(name, str) else ""
         if not ISSUER_NAME.fullmatch(name) or PRIVATE_SITE_TEXT.search(name):
             name = ticker
+        if us_sectors is not None:
+            sector = _enum(us_sectors.get(ticker), (*SECTOR_ORDER, "BROAD_MARKET"), "UNCLASSIFIED")
+        else:
+            sector = _enum(row.get("sector"), (*SECTOR_ORDER, "BROAD_MARKET", "UNCLASSIFIED"), "UNCLASSIFIED")
         top.append({
             "ticker": ticker,
             "name": name,
             "name_zh": US_TICKER_NAMES.get(ticker),
-            "sector": _enum(row.get("sector"), (*SECTOR_ORDER, "BROAD_MARKET")),
+            "sector": sector,
             "available_at": _timestamp(row.get("available_at")),
             **{key: _count(row.get(key)) for key in ("rank", "mentions", "rank_24h_ago", "mentions_24h_ago")},
             **{key: _number(row.get(key)) for key in ("upvotes", "mentions_change_24h")},
@@ -220,7 +254,94 @@ def _takeaways(snapshot: dict) -> list[str]:
     return notes
 
 
-def _snapshot(payload: Mapping, market: str, day: str, session: str, *, heat_limit: int) -> dict:
+def _safe_public_str(value: object, *, max_len: int = 80) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(unescape(value).strip().split())
+    if not cleaned or len(cleaned) > max_len or PRIVATE_SITE_TEXT.search(cleaned):
+        return None
+    return cleaned
+
+
+def _consensus_row(raw_item: object, *, include_ratio_display: bool) -> dict | None:
+    row = _mapping(raw_item)
+    ticker = row.get("ticker")
+    if not isinstance(ticker, str) or not TICKER.fullmatch(ticker) or PRIVATE_SITE_TEXT.search(ticker):
+        return None
+    display_code = _safe_public_str(row.get("display_code"), max_len=24) or ticker
+    name = _safe_public_str(row.get("name"), max_len=80) or display_code
+    sector = _enum(row.get("sector"), (*SECTOR_ORDER, "BROAD_MARKET", "UNCLASSIFIED"), "UNCLASSIFIED")
+    counts = {
+        key: _count(row.get(key))
+        for key in ("total_mentions", "scored_count", "bullish_count", "bearish_count", "neutral_count", "directional_count")
+    }
+    if any(val is None for val in counts.values()):
+        return None
+    bull_ratio = _number(row.get("bull_ratio"), 0, 1)
+    bear_ratio = _number(row.get("bear_ratio"), 0, 1)
+    bull_pct = _number(row.get("bull_pct"), 0, 100)
+    bear_pct = _number(row.get("bear_pct"), 0, 100)
+    if None in (bull_ratio, bear_ratio, bull_pct, bear_pct):
+        return None
+    projected = {
+        "ticker": ticker,
+        "display_code": display_code,
+        "name": name,
+        "sector": sector,
+        **counts,
+        "bull_ratio": bull_ratio,
+        "bear_ratio": bear_ratio,
+        "bull_pct": bull_pct,
+        "bear_pct": bear_pct,
+    }
+    if include_ratio_display:
+        ratio_display = _safe_public_str(row.get("ratio_display"), max_len=16)
+        if ratio_display is not None:
+            projected["ratio_display"] = ratio_display
+        projected["reason"] = _safe_public_str(row.get("reason"), max_len=60) or ""
+    return projected
+
+
+def _bull_bear_consensus(raw: Mapping) -> dict | None:
+    if not raw:
+        return None
+    window_trading_days = _count(raw.get("window_trading_days"))
+    sampled_posts = _count(raw.get("sampled_posts"))
+    scored_posts = _count(raw.get("scored_posts"))
+    directional_posts = _count(raw.get("directional_posts"))
+    if None in (window_trading_days, sampled_posts, scored_posts, directional_posts):
+        return None
+    return {
+        "window_start": _date(raw.get("window_start")),
+        "window_end": _date(raw.get("window_end")),
+        "window_trading_days": window_trading_days,
+        "consensus_threshold": _number(raw.get("consensus_threshold"), 0, 1) or 0.60,
+        "min_directional_posts": _count(raw.get("min_directional_posts")) or 5,
+        "sampled_posts": sampled_posts,
+        "scored_posts": scored_posts,
+        "directional_posts": directional_posts,
+        "bullish_qualified_count": _count(raw.get("bullish_qualified_count")) or 0,
+        "bearish_qualified_count": _count(raw.get("bearish_qualified_count")) or 0,
+        "attribution_source": _enum(raw.get("attribution_source"), ("DEEPSEEK", "FALLBACK", "NONE"), "NONE"),
+        "bullish_top": [
+            item for raw_item in _items(raw.get("bullish_top"))[:10]
+            if (item := _consensus_row(raw_item, include_ratio_display=True)) is not None
+        ],
+        "bearish_top": [
+            item for raw_item in _items(raw.get("bearish_top"))[:10]
+            if (item := _consensus_row(raw_item, include_ratio_display=True)) is not None
+        ],
+        "contested_top": [
+            item for raw_item in _items(raw.get("contested_top"))[:5]
+            if (item := _consensus_row(raw_item, include_ratio_display=False)) is not None
+        ],
+    }
+
+
+def _snapshot(
+    payload: Mapping, market: str, day: str, session: str, *, heat_limit: int,
+    us_sectors: Mapping[str, str] | None = None,
+) -> dict:
     audit = _mapping(payload.get("audit"))
     broad = _track(payload)
     sectors = _mapping(payload.get("sectors"))
@@ -246,9 +367,10 @@ def _snapshot(payload: Mapping, market: str, day: str, session: str, *, heat_lim
         "platforms": _platforms(_mapping(audit.get("scoring")), broad["effective_weights"]),
         "anchor_audit": _anchor_audit(_mapping(audit.get("anchor")), market),
         "status_flags": _flags(payload.get("status_flags")),
+        "bull_bear_consensus": _bull_bear_consensus(_mapping(payload.get("bull_bear_consensus"))),
     }
     if market == "US":
-        snapshot["apewisdom_top"] = _apewisdom_top(_mapping(audit.get("apewisdom_heat")), heat_limit)
+        snapshot["apewisdom_top"] = _apewisdom_top(_mapping(audit.get("apewisdom_heat")), heat_limit, us_sectors)
     snapshot["takeaways"] = _takeaways(snapshot)
     return snapshot
 
@@ -311,7 +433,7 @@ def _deltas(points: dict, days: list[str]) -> dict:
 
 def _build_market(
     market: str, summaries: Iterable[Mapping], ledger: Iterable[LedgerEntry | Mapping],
-    max_days: int, max_snapshots: int,
+    max_days: int, max_snapshots: int, us_sectors: Mapping[str, str] | None = None,
 ) -> dict:
     name_zh, name_en = MARKET_NAMES[market]
     by_session = {}
@@ -322,7 +444,7 @@ def _build_market(
         if raw.get("market") == market and day is not None and session is not None:
             by_session[(day, session)] = raw
     order = sorted(by_session, key=lambda key: (key[0], key[1] == "close"), reverse=True)
-    latest = _snapshot(by_session[order[0]], market, *order[0], heat_limit=15) if order else None
+    latest = _snapshot(by_session[order[0]], market, *order[0], heat_limit=15, us_sectors=us_sectors) if order else None
     latest_close = None
     points = _ledger_points(market, ledger)
     for key in order:
@@ -335,7 +457,10 @@ def _build_market(
         point["sectors"] = {code: _track(_mapping(sectors.get(code))) for code in SECTOR_ORDER}
         points[day] = point
         if latest_close is None:
-            latest_close = latest if key == order[0] else _snapshot(by_session[key], market, *key, heat_limit=15)
+            latest_close = (
+                latest if key == order[0]
+                else _snapshot(by_session[key], market, *key, heat_limit=15, us_sectors=us_sectors)
+            )
     days = sorted(points)
     delta_days = [day for day in days if day <= latest_close["trading_date"]] if latest_close else days
     return {
@@ -343,7 +468,7 @@ def _build_market(
         "latest": latest, "latest_close": latest_close, "deltas": _deltas(points, delta_days),
         "series": _series(points, days[max(0, len(days) - max_days):]),
         "snapshots": [
-            latest if index == 0 else _snapshot(by_session[key], market, *key, heat_limit=10)
+            latest if index == 0 else _snapshot(by_session[key], market, *key, heat_limit=10, us_sectors=us_sectors)
             for index, key in enumerate(order[:max_snapshots])
         ],
     }
@@ -375,13 +500,14 @@ def build_site_view_model(
     us_summaries: Iterable[Mapping], cn_summaries: Iterable[Mapping],
     us_ledger: Iterable[LedgerEntry | Mapping], cn_ledger: Iterable[LedgerEntry | Mapping],
     *, generated_at_iso: str, max_days: int = 180, max_snapshots: int = 60,
+    us_sectors: Mapping[str, str] | None = None,
 ) -> dict:
     """Build both markets from frozen close/weekend reports and close-only ledger history."""
     if any(type(limit) is not int or limit < 0 for limit in (max_days, max_snapshots)):
         raise ValueError("max_days and max_snapshots must be non-negative integers")
     generated = parse_utc_timestamp(generated_at_iso, "generated_at_iso")
     markets = {
-        "US": _build_market("US", us_summaries, us_ledger, max_days, max_snapshots),
+        "US": _build_market("US", us_summaries, us_ledger, max_days, max_snapshots, us_sectors=us_sectors),
         "CN": _build_market("CN", cn_summaries, cn_ledger, max_days, max_snapshots),
     }
     us, cn = (markets[code]["latest"] or {} for code in MARKET_NAMES)

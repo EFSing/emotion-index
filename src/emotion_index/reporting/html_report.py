@@ -309,6 +309,7 @@ def _track_payload(reading: ThreeTrackReading) -> dict:
         "text_emotion_index": reading.text.text_emotion_index,
         "euphoria_ratio": reading.text.euphoria_ratio,
         "panic_ratio": reading.text.panic_ratio,
+        "direction_breakdown": reading.text.direction_breakdown.to_dict(),
         "volume_zscore_20d": reading.volume.volume_zscore_20d,
         "volume_flag": reading.volume.flag.value if reading.volume.flag else None,
         "volume_baseline_days": reading.volume.baseline_days,

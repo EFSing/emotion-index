@@ -15,9 +15,12 @@ from emotion_index.domain.models import parse_utc_timestamp
 from emotion_index.integrations.capture import (
     REPORT_SESSIONS, load_capture_receipts, market_local_date, market_session_utc_bounds, utc_now,
 )
+from emotion_index.integrations.consensus_store import (
+    load_cn_display_names, read_research_consensus_rows, resolve_consensus_attributions, rows_from_live_scoring,
+)
 from emotion_index.integrations.file_lock import file_lock
 from emotion_index.integrations.frozen_anchors import load_market_anchors
-from emotion_index.integrations.frozen_posts import has_session_capture, latest_report_date
+from emotion_index.integrations.frozen_posts import has_session_capture, latest_report_date, load_market_config
 from emotion_index.integrations.gdrive_sync import prune_raw_snapshots, sync_to_gdrive
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import notify_report
@@ -26,6 +29,7 @@ from emotion_index.integrations.storage import (
     atomic_publish_bytes, atomic_publish_html, read_optional_bytes, remove_if_present,
 )
 from emotion_index.reporting.html_report import daily_summary, render_daily_html
+from emotion_index.research.consensus import ConsensusPostRecord, build_bull_bear_consensus
 from emotion_index.research.market_anchor import build_market_anchors
 from emotion_index.research.three_track import build_market_snapshot
 from emotion_index.sentiment.market import aggregate_market_text
@@ -87,9 +91,36 @@ def _build_summary(
     capture_flags = (*xueqiu_flags, *douyin_flags)
     audit_json = json.dumps({"scoring": scoring_audit, "anchor": anchor_audit, "apewisdom_heat": heat}, allow_nan=False)
     summary = daily_summary(snapshot, history, audit_json, capture_flags)
+    summary["bull_bear_consensus"] = _build_consensus_payload(
+        runtime, market, day.isoformat(), scored.audit.eligible_posts, scored.sentiments, allow_peak=allow_peak,
+    )
     if session == "weekend":
         summary["provenance"] = POINT_IN_TIME
     return summary
+
+
+def _build_consensus_payload(
+    runtime: Path, market: Market, as_of_date: str, eligible_posts, sentiments, *, allow_peak: bool = False,
+) -> dict:
+    _, sector_cfg = load_market_config(market)
+    sector_map = {symbol: sector.value for symbol, sector in sector_cfg.by_symbol}
+    cn_names = load_cn_display_names() if market is Market.CN else None
+    raw_rows = [
+        *read_research_consensus_rows(runtime, market, as_of_date=as_of_date, window_days=5),
+        *rows_from_live_scoring(as_of_date, eligible_posts, sentiments),
+    ]
+    records = [ConsensusPostRecord(**row) for row in raw_rows]
+    _, attr_inputs = build_bull_bear_consensus(
+        market, records, as_of_date=as_of_date, sector_map=sector_map, cn_names=cn_names,
+    )
+    attributions, attr_source = resolve_consensus_attributions(
+        runtime, market, as_of_date, attr_inputs, allow_peak=allow_peak,
+    )
+    payload, _ = build_bull_bear_consensus(
+        market, records, as_of_date=as_of_date, sector_map=sector_map, cn_names=cn_names,
+        attributions=attributions, attribution_source=attr_source,
+    )
+    return payload
 
 
 def _ledger_entry(summary: dict) -> LedgerEntry:

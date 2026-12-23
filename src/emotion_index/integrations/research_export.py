@@ -21,7 +21,7 @@ EXPORT_SCHEMA = {
         "market TEXT, trading_date TEXT, platform TEXT, post_id TEXT, author_id TEXT, text TEXT, "
         "tickers_json TEXT, likes INTEGER, replies INTEGER, reposts INTEGER, native_sentiment TEXT, "
         "published_at TEXT, available_at TEXT, cutoff_at TEXT, content_hash TEXT, routed_sector TEXT, "
-        "was_llm_scored INTEGER",
+        "was_llm_scored INTEGER, exclude_from_market_index INTEGER DEFAULT 0",
         "market, trading_date, platform, post_id",
     ),
     "scores": (

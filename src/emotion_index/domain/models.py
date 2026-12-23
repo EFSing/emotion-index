@@ -65,6 +65,8 @@ class SocialPost:
     replies: int
     reposts: int
     native_sentiment: str | None = None
+    exclude_from_market_index: bool = False
+    channel_scope: str = "market"
 
     def __post_init__(self) -> None:
         if not self.platform.strip() or not self.post_id.strip():
@@ -79,6 +81,10 @@ class SocialPost:
             raise ValueError("Engagement counts must be non-negative")
         if self.native_sentiment not in (None, "BULLISH", "BEARISH"):
             raise ValueError("native_sentiment must be BULLISH, BEARISH, or None")
+        if type(self.exclude_from_market_index) is not bool:
+            raise ValueError("exclude_from_market_index must be a boolean")
+        if self.channel_scope not in {"market", "ticker_dynamic"}:
+            raise ValueError("channel_scope must be 'market' or 'ticker_dynamic'")
 
 
 @dataclass(frozen=True)

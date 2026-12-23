@@ -5,6 +5,7 @@ from pathlib import Path
 
 from emotion_index.domain.market import Market
 from emotion_index.integrations.file_lock import file_lock
+from emotion_index.integrations.frozen_posts import load_market_config
 from emotion_index.integrations.pages_publish import SitePublication, pages_settings, publish_pages, validate_site_bundle
 from emotion_index.integrations.site_store import load_site_inputs, write_site_bundle
 from emotion_index.reporting.site_html import render_site_html
@@ -37,10 +38,13 @@ def publish_site(
     summary_path = summary_output if summary_output is not None else site / "dashboard-summary.json"
     with file_lock(runtime / "tmp" / "site-publish.lock"):
         inputs = load_site_inputs(runtime)
+        _, us_sector_cfg = load_market_config(Market.US)
+        us_sectors = {symbol: sector.value for symbol, sector in us_sector_cfg.by_symbol}
         view_model = build_site_view_model(
             inputs.summaries[Market.US], inputs.summaries[Market.CN],
             inputs.ledgers[Market.US], inputs.ledgers[Market.CN],
             generated_at_iso=inputs.generated_at_iso, max_days=max_days,
+            us_sectors=us_sectors,
         )
         html = render_site_html(view_model)
         summary = build_public_site_summary(view_model)

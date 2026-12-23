@@ -282,6 +282,32 @@ class PlatformPolarityObservation:
 
 
 @dataclass(frozen=True)
+class DirectionBreakdown:
+    scored_count: int = 0
+    bullish_count: int = 0
+    neutral_count: int = 0
+    bearish_count: int = 0
+    bullish_ratio: float = 0.0
+    neutral_ratio: float = 0.0
+    bearish_ratio: float = 0.0
+    directional_count: int = 0
+    directional_bull_ratio: float | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "scored_count": self.scored_count,
+            "bullish_count": self.bullish_count,
+            "neutral_count": self.neutral_count,
+            "bearish_count": self.bearish_count,
+            "bullish_ratio": self.bullish_ratio,
+            "neutral_ratio": self.neutral_ratio,
+            "bearish_ratio": self.bearish_ratio,
+            "directional_count": self.directional_count,
+            "directional_bull_ratio": self.directional_bull_ratio,
+        }
+
+
+@dataclass(frozen=True)
 class TextEmotion:
     sector: Sector
     post_count: int
@@ -294,6 +320,7 @@ class TextEmotion:
     flags: tuple[TextFlag, ...]
     source_polarities: tuple[tuple[str, float], ...] = ()
     platform_calibrations: tuple[PlatformCalibration, ...] = ()
+    direction_breakdown: DirectionBreakdown = DirectionBreakdown()
 
 
 @dataclass(frozen=True)

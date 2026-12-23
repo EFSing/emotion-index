@@ -6,7 +6,7 @@ import json
 import re
 from datetime import date, datetime, time, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from functools import partial
+from functools import lru_cache, partial
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
@@ -14,10 +14,12 @@ from xml.etree import ElementTree
 
 from emotion_index.domain.market import Market, MarketSectors, MarketWeights, Sector
 from emotion_index.domain.models import SocialPost, parse_utc_timestamp
+from emotion_index.domain.ticker_extractor import CnTickerExtractor, extract_us_cashtags, normalize_cn_symbol
 from emotion_index.integrations.capture import (
     SNAPSHOT_ERRORS, exchange_utc_dates, is_batch_filename, iter_platform_snapshot_paths,
     load_capture_receipts, load_frozen_snapshot, market_local_date,
 )
+from emotion_index.integrations.cn_catalog_sync import load_cn_stock_catalog
 from emotion_index.integrations.providers.cn_flash import EASTMONEY_ROWS, SINA_ROWS, WSCN_ROWS
 from emotion_index.integrations.providers.douyin import douyin_rows
 from emotion_index.integrations.providers.http import Response, read_json_rows
@@ -39,6 +41,11 @@ US_DISCUSSION_SYMBOLS = frozenset({
 })
 CHINA_TIME = timezone(timedelta(hours=8))
 POST_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)
+
+
+@lru_cache(maxsize=1)
+def _cn_extractor() -> CnTickerExtractor:
+    return CnTickerExtractor(load_cn_stock_catalog())
 
 
 def load_market_config(market: Market) -> tuple[MarketWeights, MarketSectors]:
@@ -202,7 +209,7 @@ def _apewisdom_ticker(row: dict, stamp: datetime, sectors: dict[str, Sector]) ->
     return {
         "ticker": ticker, "name": name, **counts,
         "mentions_change_24h": counts["mentions"] - prior if prior is not None else None,
-        "sector": sectors.get(ticker, Sector.BROAD_MARKET).value,
+        "sector": sectors[ticker].value if ticker in sectors else "UNCLASSIFIED",
         "available_at": stamp.isoformat(),
     }
 
@@ -281,6 +288,7 @@ def _collect_posts(
 def parse_response_posts(
     platform: str, market: Market, response: Response, tracked_symbols: frozenset[str],
 ) -> tuple[tuple[SocialPost, ...], int]:
+    cn_extractor = _cn_extractor() if market is Market.CN else None
     if platform == "xhs":
         posts = tuple(item.post for item in parse_xhs(json.loads(response.body), market, response.fetched_at))
         for post in posts:
@@ -288,30 +296,35 @@ def parse_response_posts(
         return posts, 0
     if platform == "bluesky" and response.source.startswith(("author:", "feed:")):
         rows = json.loads(response.body)["feed"]
-        parse = partial(_bluesky_feed_post, tracked_symbols=tracked_symbols)
+        parse = partial(_bluesky_feed_post, tracked_symbols=tracked_symbols, market=market, cn_extractor=cn_extractor)
     elif platform == "bluesky":
         rows = json.loads(response.body)["posts"]
-        parse = _bluesky_post
+        parse = partial(_bluesky_post, market=market, cn_extractor=cn_extractor)
     elif platform == "stocktwits":
         rows = json.loads(response.body)["messages"]
-        parse = _stocktwits_post
+        parse = partial(_stocktwits_post, market=market, cn_extractor=cn_extractor)
     elif platform == "douyin":
         data = json.loads(response.body)["data"]
         if response.source.startswith("comment:"):
             rows = douyin_rows(data.get("result", data)["data"], "comments")
-            parse = _douyin_comment
+            parse = partial(_douyin_comment, market=market, cn_extractor=cn_extractor)
         else:
             rows = douyin_rows(data["data"], "video_list")
-            parse = _douyin_video
+            parse = partial(_douyin_video, market=market, cn_extractor=cn_extractor)
     else:
         source = response.source.partition(":")[0]
         if source in JSON_NEWS:
-            fields, parse = JSON_NEWS[source]
+            fields, base_parse = JSON_NEWS[source]
             rows = read_json_rows(response.body, *fields)
+            parse = partial(base_parse, market=market, cn_extractor=cn_extractor)
         else:
             rows, channel_link = _feed_rows(response.body)
             symbols = _xueqiu_channel_symbols(channel_link) if platform == "xueqiu" else ()
-            parse = partial(_feed_post, symbols=symbols)
+            if not symbols and platform == "xueqiu" and response.source.startswith("dynamic:xueqiu:"):
+                dyn_code = response.source.removeprefix("dynamic:xueqiu:").strip().upper()
+                if dyn_code:
+                    symbols = (dyn_code,)
+            parse = partial(_feed_post, symbols=symbols, market=market, cn_extractor=cn_extractor)
     if not isinstance(rows, list):
         raise ValueError("invalid frozen posts")
     posts = []
@@ -330,7 +343,8 @@ def parse_response_posts(
 def _post(
     platform: str, response: Response, post_id: str, author: str, published: datetime, text: str,
     symbols: tuple[str, ...] = (), likes: int = 0, replies: int = 0, reposts: int = 0,
-    native_sentiment: str | None = None,
+    native_sentiment: str | None = None, *, market: Market = Market.US,
+    cn_extractor: CnTickerExtractor | None = None,
 ) -> SocialPost:
     if not all(isinstance(value, str) for value in (post_id, author, text, *symbols)) or not text.strip():
         raise ValueError("invalid post text or identity")
@@ -338,27 +352,53 @@ def _post(
         value.encode("utf-8")
     if any(type(value) is not int for value in (likes, replies, reposts)):
         raise ValueError("invalid engagement counts")
-    tickers = tuple(dict.fromkeys(symbol.upper() for symbol in (*symbols, *CASHTAG.findall(text))))
+    if market is Market.CN:
+        extracted = cn_extractor.extract(text) if cn_extractor is not None else ()
+        merged: list[str] = []
+        seen_norm: set[str] = set()
+        for sym in symbols:
+            if not sym:
+                continue
+            upper = sym.upper()
+            key = normalize_cn_symbol(upper) or upper
+            if key not in seen_norm:
+                seen_norm.add(key)
+                merged.append(upper)
+        for sym in extracted:
+            key = normalize_cn_symbol(sym) or sym.upper()
+            if key not in seen_norm:
+                seen_norm.add(key)
+                merged.append(sym)
+        tickers = tuple(merged)
+    else:
+        tickers = tuple(dict.fromkeys(
+            symbol.upper() for symbol in (*symbols, *extract_us_cashtags(text)) if symbol
+        ))
+    is_dynamic = response.source.startswith("dynamic:")
     return SocialPost(
         platform, post_id, author, published, response.fetched_at, tickers, text, likes, replies, reposts,
         native_sentiment,
+        exclude_from_market_index=is_dynamic,
+        channel_scope="ticker_dynamic" if is_dynamic else "market",
     )
 
 
 def _bluesky_post(
     row: dict, platform: str, response: Response, symbols: tuple[str, ...] = (),
+    *, market: Market = Market.US, cn_extractor: CnTickerExtractor | None = None,
 ) -> SocialPost:
     record = row["record"]
     return _post(
         platform, response, row["uri"], row.get("author", {}).get("did", ""),
         parse_utc_timestamp(record["createdAt"], "createdAt"), record["text"], symbols,
         likes=row.get("likeCount", 0), replies=row.get("replyCount", 0),
-        reposts=row.get("repostCount", 0),
+        reposts=row.get("repostCount", 0), market=market, cn_extractor=cn_extractor,
     )
 
 
 def _bluesky_feed_post(
     entry: dict, platform: str, response: Response, *, tracked_symbols: frozenset[str],
+    market: Market = Market.US, cn_extractor: CnTickerExtractor | None = None,
 ) -> SocialPost | None:
     post = entry["post"]
     if entry.get("reason") is not None:
@@ -369,27 +409,32 @@ def _bluesky_feed_post(
     text = post["record"]["text"]
     relevant_symbols = tracked_symbols | US_DISCUSSION_SYMBOLS
     symbols = tuple(symbol for symbol in TICKER_WORD.findall(text) if symbol in relevant_symbols)
-    cashtags = {tag.upper() for tag in CASHTAG.findall(text)}
-    if not (symbols or cashtags.intersection(relevant_symbols) or US_MARKET_TERMS.search(text)):
+    cashtags = extract_us_cashtags(text)
+    if not (symbols or cashtags or US_MARKET_TERMS.search(text)):
         return None
-    return _bluesky_post(post, platform, response, symbols)
+    return _bluesky_post(post, platform, response, symbols, market=market, cn_extractor=cn_extractor)
 
 
-def _stocktwits_post(row: dict, platform: str, response: Response) -> SocialPost:
+def _stocktwits_post(
+    row: dict, platform: str, response: Response,
+    *, market: Market = Market.US, cn_extractor: CnTickerExtractor | None = None,
+) -> SocialPost:
     post_id = row["id"]
     if type(post_id) is not int and not isinstance(post_id, str):
         raise ValueError("invalid Stocktwits ID")
     symbols = tuple(symbol["symbol"] for symbol in (row.get("symbols") or []))
+    fallback_symbol = response.source.removeprefix("dynamic:") if response.source.startswith("dynamic:") else response.source
     entities = row.get("entities")
     sentiment = entities.get("sentiment") if isinstance(entities, dict) else None
     basic = sentiment.get("basic") if isinstance(sentiment, dict) else None
     label = basic.strip().upper() if isinstance(basic, str) else None
     return _post(
         platform, response, str(post_id), str((row.get("user") or {}).get("id", "")),
-        parse_utc_timestamp(row["created_at"], "created_at"), row["body"], symbols or (response.source,),
+        parse_utc_timestamp(row["created_at"], "created_at"), row["body"], symbols or (fallback_symbol,),
         likes=(row.get("likes") or {}).get("total", 0), replies=(row.get("conversation") or {}).get("replies", 0),
         reposts=(row.get("reshares") or {}).get("reshared_count", 0),
         native_sentiment=label if label in {"BULLISH", "BEARISH"} else None,
+        market=market, cn_extractor=cn_extractor,
     )
 
 
@@ -463,7 +508,10 @@ def _news_id(value: str | int) -> str:
     return str(value).strip()
 
 
-def _douyin_video(row: dict, platform: str, response: Response) -> SocialPost:
+def _douyin_video(
+    row: dict, platform: str, response: Response,
+    *, market: Market = Market.CN, cn_extractor: CnTickerExtractor | None = None,
+) -> SocialPost:
     title = _news_text(row.get("title"))
     transcript = _news_text(row.get("high_quality_text"))
     text = f"{title} {transcript}".strip() if transcript and transcript not in title else title
@@ -472,19 +520,27 @@ def _douyin_video(row: dict, platform: str, response: Response) -> SocialPost:
         platform, response, "video:" + _news_id(row["item_id"]), row.get("nickname") or "",
         _unix_publication(row["create_time"]), text[:500],
         likes=stats.get("digg_count", 0), replies=stats.get("comment_count", 0), reposts=stats.get("share_count", 0),
+        market=market, cn_extractor=cn_extractor,
     )
 
 
-def _douyin_comment(row: dict, platform: str, response: Response) -> SocialPost:
+def _douyin_comment(
+    row: dict, platform: str, response: Response,
+    *, market: Market = Market.CN, cn_extractor: CnTickerExtractor | None = None,
+) -> SocialPost:
     user = row.get("user") or {}
     author = user.get("open_uid") or user.get("nickname") or ""
     return _post(
         platform, response, "comment:" + _news_id(row["cid"]), author,
         _unix_publication(row["create_time"]), _news_text(row["text"]), likes=row.get("digg_count", 0),
+        market=market, cn_extractor=cn_extractor,
     )
 
 
-def _finnhub_post(row: dict, platform: str, response: Response) -> SocialPost:
+def _finnhub_post(
+    row: dict, platform: str, response: Response,
+    *, market: Market = Market.US, cn_extractor: CnTickerExtractor | None = None,
+) -> SocialPost:
     related = row.get("related") or ""
     symbols = tuple(value.strip() for value in related.split(",") if value.strip())
     source = response.source.partition(":")[2]
@@ -492,28 +548,41 @@ def _finnhub_post(row: dict, platform: str, response: Response) -> SocialPost:
         symbols = (source,)
     post_id = row.get("url") or "finnhub:" + _news_id(row["id"])
     return _post(platform, response, post_id, row.get("source") or "finnhub",
-                 _unix_publication(row["datetime"]), _news_text(row["headline"], row.get("summary")), symbols)
+                 _unix_publication(row["datetime"]), _news_text(row["headline"], row.get("summary")), symbols,
+                 market=market, cn_extractor=cn_extractor)
 
 
-def _wscn_post(row: dict, platform: str, response: Response) -> SocialPost:
+def _wscn_post(
+    row: dict, platform: str, response: Response,
+    *, market: Market = Market.CN, cn_extractor: CnTickerExtractor | None = None,
+) -> SocialPost:
     return _post(
         platform, response, "wscn:" + _news_id(row["id"]), "wallstreetcn",
         _unix_publication(row["display_time"]),
         _news_text(row.get("title"), row.get("content_text") or row.get("content")),
+        market=market, cn_extractor=cn_extractor,
     )
 
 
-def _sina_post(row: dict, platform: str, response: Response) -> SocialPost:
+def _sina_post(
+    row: dict, platform: str, response: Response,
+    *, market: Market = Market.CN, cn_extractor: CnTickerExtractor | None = None,
+) -> SocialPost:
     return _post(
         platform, response, "sina:" + _news_id(row["id"]), "sina",
         _china_publication(row["create_time"]), _news_text(row["rich_text"]),
+        market=market, cn_extractor=cn_extractor,
     )
 
 
-def _eastmoney_post(row: dict, platform: str, response: Response) -> SocialPost:
+def _eastmoney_post(
+    row: dict, platform: str, response: Response,
+    *, market: Market = Market.CN, cn_extractor: CnTickerExtractor | None = None,
+) -> SocialPost:
     return _post(
         platform, response, "eastmoney:" + _news_id(row["code"]), "eastmoney",
         _china_publication(row["showTime"]), _news_text(row["title"], row.get("summary")),
+        market=market, cn_extractor=cn_extractor,
     )
 
 
@@ -527,6 +596,7 @@ JSON_NEWS = {
 
 def _feed_post(
     row: ElementTree.Element, platform: str, response: Response, *, symbols: tuple[str, ...] = (),
+    market: Market = Market.US, cn_extractor: CnTickerExtractor | None = None,
 ) -> SocialPost:
     fields = {}
     for child in row:
@@ -556,4 +626,4 @@ def _feed_post(
     if not post_id:
         post_id = sha256((published.isoformat() + "\n" + text).encode("utf-8")).hexdigest()
     return _post(platform, response, post_id, fields.get("author", fields.get("creator", "")), published, text,
-                 symbols=symbols)
+                 symbols=symbols, market=market, cn_extractor=cn_extractor)
