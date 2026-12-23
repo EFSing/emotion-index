@@ -11,6 +11,7 @@ from typing import Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from emotion_index.domain.holidays import default_deepseek_holidays, parse_holiday_dates
 from emotion_index.domain.market import EmotionState, MarketPost, PostSentiment, Sector
 
 MODEL_NAME = "deepseek-flash"
@@ -106,12 +107,9 @@ class DeepSeekClient:
     ) -> None:
         self.clock = clock
         if holidays is None:
-            configured = os.environ.get("EMOTION_INDEX_DEEPSEEK_HOLIDAYS", "")
-            try:
-                holidays = frozenset(date.fromisoformat(part.strip()) for part in configured.split(",")
-                                     if part.strip())
-            except ValueError:
-                raise ValueError("EMOTION_INDEX_DEEPSEEK_HOLIDAYS 必须是逗号分隔的 ISO 日期。") from None
+            env_name = "EMOTION_INDEX_DEEPSEEK_HOLIDAYS"
+            extra = parse_holiday_dates(os.environ.get(env_name, ""), env_name)
+            holidays = default_deepseek_holidays() | extra
         self.holidays = holidays
 
     def request_day(self, *, allow_peak: bool = False) -> date:

@@ -27,9 +27,9 @@
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `DEEPSEEK_API_KEY`、`EMOTION_INDEX_DEEPSEEK_HOLIDAYS` | DeepSeek 凭证及中国法定节假日，后者使用逗号分隔的 ISO 日期 |
+| `DEEPSEEK_API_KEY`、`EMOTION_INDEX_DEEPSEEK_HOLIDAYS` | DeepSeek 凭证及可选的额外中国法定节假日（逗号分隔 ISO 日期，与内置年度节假日表取并集；内置已含 2027 年 18 个工作日，留空自动生效） |
 | `EMOTION_INDEX_DAILY_LIMIT` | 可选，覆盖每个北京时间计费日、每市场默认 500 条的 DeepSeek 配额。默认配额下四个风格板块各预留 35 条 |
-| `EMOTION_INDEX_CN_MARKET_HOLIDAYS`、`EMOTION_INDEX_US_MARKET_HOLIDAYS` | 两个交易所的额外休市日，使用逗号分隔的 ISO 日期 |
+| `EMOTION_INDEX_CN_MARKET_HOLIDAYS`、`EMOTION_INDEX_US_MARKET_HOLIDAYS` | 可选，在内置年度休市表基础上追加的额外休市日（逗号分隔 ISO 日期，与内置表取并集；内置已含 2027 年 CN 18 个工作日 / US 10 个全天休市日，留空自动生效） |
 | `EMOTION_INDEX_RSSHUB_BASE_URL` | 可选的自托管 RSSHub 基址，启用 `configs/feeds.json` 中的各市场默认路由 |
 | `EMOTION_INDEX_RSS_<US或CN>_<来源>_URL`、对应的 `_COOKIE` | 显式 RSS/RSSHub 地址及可选认证。URL 用逗号或换行分隔，可覆盖对应的默认路由。来源键包括 `XUEQIU`、`XUEQIU_USER`、`CLS`、`WALLSTREETCN`、`JIN10`，以及 CN 的 `SINA`、`GELONGHUI`、`TAOGUBA`、`JISILU` |
 | `EMOTION_INDEX_FINNHUB_TOKEN` | 可选，启用 Finnhub 免费市场与公司新闻 |
