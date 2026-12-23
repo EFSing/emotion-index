@@ -8,7 +8,8 @@ from math import sqrt
 from typing import AbstractSet, Iterable, Mapping, Sequence
 
 from emotion_index.domain.catalog import US_TICKER_NAMES
-from emotion_index.domain.market import EmotionState, Market
+from emotion_index.domain.industry_mapping import resolve_symbol_industry, resolve_symbol_sector
+from emotion_index.domain.market import EmotionState, Market, Sector
 from emotion_index.domain.ticker_extractor import normalize_cn_symbol
 
 CONSENSUS_THRESHOLD = 0.60
@@ -180,8 +181,32 @@ def _resolve_ticker_name(
 
 
 def _resolve_ticker_sector(
-    market: Market, canonical: str, sector_map: Mapping[str, str] | None,
+    market: Market,
+    canonical: str,
+    sector_map: Mapping[str, str] | None,
+    *,
+    industry_lookup: Mapping[str, str] | None = None,
+    cn_etfs: Mapping[str, str] | None = None,
+    cn_indices: Mapping[str, str] | None = None,
 ) -> str:
+    if industry_lookup is not None or cn_etfs is not None or cn_indices is not None:
+        fallback: dict[str, Sector] = {}
+        if sector_map:
+            for key, val in sector_map.items():
+                try:
+                    fallback[key] = Sector(val)
+                except ValueError:
+                    continue
+        resolved = resolve_symbol_sector(
+            market,
+            canonical,
+            industry_lookup=industry_lookup,
+            cn_etfs=cn_etfs,
+            cn_indices=cn_indices,
+            fallback_sectors=fallback or None,
+        )
+        if resolved is not None:
+            return resolved.value
     if not sector_map:
         return "UNCLASSIFIED"
     direct = sector_map.get(canonical)
@@ -193,6 +218,98 @@ def _resolve_ticker_sector(
         if alt:
             return alt
     return "UNCLASSIFIED"
+
+
+def compute_sector_top_tickers(
+    market: Market,
+    records: Iterable[ConsensusPostRecord],
+    *,
+    as_of_date: str | None = None,
+    window_days: int = DEFAULT_WINDOW_TRADING_DAYS,
+    industry_lookup: Mapping[str, str] | None = None,
+    sector_map: Mapping[str, str] | None = None,
+    cn_names: Mapping[str, str] | None = None,
+    cn_etfs: Mapping[str, str] | None = None,
+    cn_indices: Mapping[str, str] | None = None,
+    cn_prefixed_codes: AbstractSet[str] | None = None,
+    limit: int = 5,
+) -> dict[str, list[dict]]:
+    """Derive dynamic Top-N discussed tickers per non-broad style sector over the recent PIT window."""
+    style_codes = tuple(s.value for s in Sector if s is not Sector.BROAD_MARKET)
+    empty = {code: [] for code in style_codes}
+    if limit <= 0:
+        return empty
+    all_records = [
+        rec for rec in records
+        if rec.trading_date and (as_of_date is None or rec.trading_date <= as_of_date)
+    ]
+    available_days = sorted({rec.trading_date for rec in all_records})
+    selected_days = set(available_days[-window_days:]) if window_days > 0 else set()
+    if not selected_days:
+        return empty
+
+    prefixed_codes = (
+        _compute_cn_prefixed_codes(all_records, cn_names, cn_prefixed_codes)
+        if market is Market.CN else frozenset()
+    )
+    fallback_enum: dict[str, Sector] = {}
+    if sector_map:
+        for key, val in sector_map.items():
+            try:
+                fallback_enum[key] = Sector(val)
+            except ValueError:
+                continue
+
+    deduped_tickers: dict[str, dict[str, str]] = {}
+    for rec in all_records:
+        if rec.trading_date not in selected_days:
+            continue
+        bucket = deduped_tickers.setdefault(rec.content_hash, {})
+        for raw_t in rec.tickers:
+            pair = canonicalize_consensus_ticker(market, raw_t, prefixed_codes=prefixed_codes)
+            if pair is not None:
+                bucket.setdefault(pair[0], pair[1])
+
+    counts: dict[str, dict[str, int]] = {code: {} for code in style_codes}
+    display_by_canonical: dict[str, str] = {}
+    sector_cache: dict[str, Sector | None] = {}
+    for ticker_map in deduped_tickers.values():
+        for canonical, display_code in ticker_map.items():
+            display_by_canonical.setdefault(canonical, display_code)
+            if canonical not in sector_cache:
+                sector_cache[canonical] = resolve_symbol_sector(
+                    market,
+                    canonical,
+                    industry_lookup=industry_lookup,
+                    cn_etfs=cn_etfs,
+                    cn_indices=cn_indices,
+                    fallback_sectors=fallback_enum or None,
+                )
+            sec = sector_cache[canonical]
+            if sec is not None and sec is not Sector.BROAD_MARKET:
+                counts[sec.value][canonical] = counts[sec.value].get(canonical, 0) + 1
+
+    result: dict[str, list[dict]] = {}
+    for code in style_codes:
+        ranked = sorted(counts[code].items(), key=lambda item: (-item[1], item[0]))[:limit]
+        items: list[dict] = []
+        for canonical, post_count in ranked:
+            display_code = display_by_canonical[canonical]
+            industry = resolve_symbol_industry(
+                market,
+                canonical,
+                industry_lookup=industry_lookup,
+                cn_etfs=cn_etfs,
+                cn_indices=cn_indices,
+            )
+            items.append({
+                "symbol": display_code,
+                "name": _resolve_ticker_name(market, canonical, display_code, cn_names),
+                "industry": industry,
+                "post_count": post_count,
+            })
+        result[code] = items
+    return result
 
 
 def _ticker_match_terms(
@@ -334,6 +451,10 @@ def build_bull_bear_consensus(
     cn_prefixed_codes: AbstractSet[str] | None = None,
     attributions: Mapping[str, str] | None = None,
     attribution_source: str = "NONE",
+    industry_lookup: Mapping[str, str] | None = None,
+    cn_etfs: Mapping[str, str] | None = None,
+    cn_indices: Mapping[str, str] | None = None,
+    dragon_tiger_by_ticker: Mapping[str, Mapping[str, object]] | None = None,
 ) -> tuple[dict, list[dict]]:
     """Aggregate 5-trading-day bull/bear consensus and return (consensus_payload, attribution_inputs)."""
     if type(min_directional_posts) is not int or min_directional_posts < 1:
@@ -454,11 +575,33 @@ def build_bull_bear_consensus(
             continue
         bull_ratio = round(bucket["bullish_count"] / directional, 4)
         bear_ratio = round(bucket["bearish_count"] / directional, 4)
+        industry = resolve_symbol_industry(
+            market,
+            canonical,
+            industry_lookup=industry_lookup,
+            cn_etfs=cn_etfs,
+            cn_indices=cn_indices,
+        )
+        dt_raw = (
+            dragon_tiger_by_ticker.get(canonical)
+            if market is Market.CN and dragon_tiger_by_ticker
+            else None
+        )
+        dt_payload = dict(dt_raw) if isinstance(dt_raw, Mapping) else None
         base_row = {
             "ticker": canonical,
             "display_code": bucket["display_code"],
             "name": _resolve_ticker_name(market, canonical, bucket["display_code"], cn_names),
-            "sector": _resolve_ticker_sector(market, canonical, sector_map),
+            "sector": _resolve_ticker_sector(
+                market,
+                canonical,
+                sector_map,
+                industry_lookup=industry_lookup,
+                cn_etfs=cn_etfs,
+                cn_indices=cn_indices,
+            ),
+            "industry": industry,
+            "dragon_tiger": dt_payload,
             "total_mentions": bucket["total_mentions"],
             "scored_count": bucket["scored_count"],
             "bullish_count": bucket["bullish_count"],

@@ -1168,6 +1168,11 @@ main {
   font-size: 0.72rem;
   color: var(--muted);
 }
+.sector-tickers-empty {
+  font-size: 0.71rem;
+  color: #94a3b8;
+  font-style: italic;
+}
 .ticker-pill {
   display: inline-flex;
   align-items: center;
@@ -1178,6 +1183,59 @@ main {
   color: var(--text-body);
   font-size: 0.7rem;
   font-weight: 600;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.industry-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #eef2f7;
+  color: #334155;
+  border: 1px solid #d5dee8;
+  font-size: 0.67rem;
+  font-weight: 600;
+  line-height: 1.55;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.dt-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 0.67rem;
+  font-weight: 700;
+  line-height: 1.55;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.dt-badge.is-today {
+  background: #fff1f2;
+  color: #be123c;
+  border: 1px solid #fda4af;
+}
+.dt-badge.is-recent {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+}
+.consensus-dt-meta {
+  padding-left: 30px;
+  font-size: 0.7rem;
+  color: #9a3412;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.consensus-contested-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.consensus-contested-head .consensus-dt-meta {
+  padding-left: 0;
 }
 
 /* 日频多空占比条（全站统一：红看多 / 灰中性 / 蓝看空） */
@@ -2154,6 +2212,22 @@ footer strong {
     padding-left: 28px;
     font-size: 0.74rem;
   }
+  .consensus-dt-meta {
+    padding-left: 28px;
+    font-size: 0.68rem;
+  }
+  .consensus-contested-head {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .consensus-contested-head .consensus-dt-meta {
+    padding-left: 0;
+  }
+  .industry-badge,
+  .dt-badge {
+    font-size: 0.64rem;
+    white-space: normal;
+  }
   .contested-list {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
@@ -2461,13 +2535,80 @@ document.addEventListener('DOMContentLoaded', () => {
     `;
   };
 
+  const fmtZhNetAmount = (value) => {
+    if (!isNum(value)) return '';
+    if (Math.abs(value) < 1) return '净买 0元';
+    const prefix = value > 0 ? '净买' : '净卖';
+    const mag = Math.abs(value);
+    if (mag >= 1e8) return `${prefix} ${(mag / 1e8).toFixed(2)}亿`;
+    if (mag >= 1e5) return `${prefix} ${Math.round(mag / 1e4).toLocaleString('en-US')}万`;
+    if (mag >= 1e4) return `${prefix} ${(mag / 1e4).toFixed(1)}万`;
+    return `${prefix} ${Math.round(mag).toLocaleString('en-US')}元`;
+  };
+
+  const formatDragonTigerDisplay = (dt) => {
+    if (!dt || typeof dt !== 'object') return null;
+    const appearances = isNum(dt.appearances) ? Math.round(dt.appearances) : 0;
+    if (appearances <= 0) return null;
+    const onLatest = Boolean(dt.on_latest_day);
+    const hasOrg = Boolean(dt.has_org);
+    const hasHot = Boolean(dt.has_hot_money);
+    const latestDate = typeof dt.latest_date === 'string' ? dt.latest_date.trim() : '';
+    const limitReason = typeof dt.limit_reason === 'string' ? dt.limit_reason.trim() : '';
+
+    let badgeText = '';
+    let badgeTone = 'recent';
+    if (onLatest) {
+      if (hasOrg && hasHot) badgeText = '今日龙虎榜·机构+游资';
+      else if (hasOrg) badgeText = '今日龙虎榜·机构';
+      else if (hasHot) badgeText = '今日龙虎榜·游资';
+      else badgeText = '今日龙虎榜';
+      badgeTone = 'today';
+    } else {
+      badgeText = appearances >= 2 ? `5日龙虎榜×${appearances}` : '5日龙虎榜';
+      badgeTone = 'recent';
+    }
+
+    const parts = [];
+    if (latestDate) parts.push(`最近上榜 ${latestDate}`);
+    if (appearances >= 2) parts.push(`近5日 ${appearances} 次`);
+    if (hasOrg && isNum(dt.org_net_value)) parts.push(`机构${fmtZhNetAmount(dt.org_net_value)}`);
+    if (hasHot && isNum(dt.hot_money_net_value)) parts.push(`游资${fmtZhNetAmount(dt.hot_money_net_value)}`);
+    const detailText = parts.join(' · ');
+    const tipParts = [...parts];
+    if (limitReason) tipParts.push(`原因：${limitReason}`);
+    return {
+      badgeText,
+      badgeTone,
+      detailText,
+      tooltipText: tipParts.join('｜') || badgeText,
+    };
+  };
+
   const consensusNameHtml = (item) => {
     const code = String(item.display_code || item.ticker || '').trim();
     const name = String(item.name || '').trim();
+    const parts = [];
     if (name && name !== code) {
-      return `<span class="consensus-name">${esc(name)}</span><span class="consensus-code tabular">${esc(code)}</span>`;
+      parts.push(`<span class="consensus-name">${esc(name)}</span><span class="consensus-code tabular">${esc(code)}</span>`);
+    } else {
+      parts.push(`<span class="consensus-name tabular">${esc(code || name)}</span>`);
     }
-    return `<span class="consensus-name tabular">${esc(code || name)}</span>`;
+    const industry = typeof item.industry === 'string' ? item.industry.trim() : '';
+    if (industry) {
+      parts.push(`<span class="industry-badge">${esc(industry)}</span>`);
+    }
+    const dtInfo = formatDragonTigerDisplay(item.dragon_tiger);
+    if (dtInfo) {
+      parts.push(`<span class="dt-badge is-${esc(dtInfo.badgeTone)}" title="${esc(dtInfo.tooltipText)}">${esc(dtInfo.badgeText)}</span>`);
+    }
+    return parts.join('');
+  };
+
+  const consensusDtMetaHtml = (item) => {
+    const dtInfo = formatDragonTigerDisplay(item.dragon_tiger);
+    if (!dtInfo || !dtInfo.detailText) return '';
+    return `<div class="consensus-dt-meta tabular">${esc(dtInfo.detailText)}</div>`;
   };
 
   const consensusRatioText = (item, side) => {
@@ -2482,6 +2623,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const renderConsensusRow = (item, rank, side) => {
     const rankCls = rank <= 3 ? 'consensus-rank is-top' : 'consensus-rank';
     const reason = typeof item.reason === 'string' ? item.reason.trim() : '';
+    const dtMetaHtml = consensusDtMetaHtml(item);
     const reasonHtml = reason ? `<div class="consensus-reason">${esc(reason)}</div>` : '';
     return `
       <li class="consensus-item is-${side}">
@@ -2495,6 +2637,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <span class="consensus-n tabular">${fmtInt(item.directional_count)} 帖</span>
           </div>
         </div>
+        ${dtMetaHtml}
         ${reasonHtml}
       </li>
     `;
@@ -2506,9 +2649,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const total = bullPct + bearPct;
     const wb = total > 0 ? (bullPct / total) * 100 : 50;
     const ws = Math.max(0, 100 - wb);
+    const dtMetaHtml = consensusDtMetaHtml(item);
     return `
       <li class="contested-item">
-        <div class="consensus-name-wrap">${consensusNameHtml(item)}</div>
+        <div class="consensus-contested-head"><div class="consensus-name-wrap">${consensusNameHtml(item)}</div>${dtMetaHtml}</div>
         <div class="contested-right">
           <span class="contested-readout tabular"><span class="is-bull">${Math.round(bullPct)}% 多</span> / <span class="is-bear">${Math.round(bearPct)}% 空</span></span>
           <div class="contested-bar">
@@ -2875,7 +3019,17 @@ document.addEventListener('DOMContentLoaded', () => {
           const fcls = DANGER_FLAGS.has(f) ? 'is-danger' : 'is-warn';
           return `<span class="micro-tag ${fcls}">${esc(FLAG_MAP[f] || f)}</span>`;
         }).join('');
-        const tickers = (sec.representative_tickers || []).map((t) => `<span class="ticker-pill">${esc(t)}</span>`).join('');
+        const topItems = Array.isArray(sec.top_tickers) ? sec.top_tickers.filter((t) => t && typeof t === 'object').slice(0, 5) : [];
+        const tickers = topItems.length
+          ? topItems.map((t) => {
+              const tName = String(t.name || t.symbol || '').trim();
+              const tInd = typeof t.industry === 'string' ? t.industry.trim() : '';
+              const tCnt = isNum(t.post_count) ? `近5日 ${Math.round(t.post_count)} 帖` : '';
+              const tip = [tInd, tCnt].filter(Boolean).join(' · ');
+              const tipAttr = tip ? ` title="${esc(tip)}"` : '';
+              return `<span class="ticker-pill"${tipAttr}>${esc(tName)}</span>`;
+            }).join('')
+          : '<span class="sector-tickers-empty">近期热议样本累积中</span>';
         return `
           <article class="sector-card ${b.cls}">
             <div class="sector-body">
@@ -2906,7 +3060,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div class="sector-metric-cell"><div class="sector-metric-k">狂热 / 恐慌</div><div class="sector-metric-v">${fmtPct(sec.euphoria_ratio, 0)} / ${fmtPct(sec.panic_ratio, 0)}</div></div>
               </div>
               ${renderDirectionBar(sec.direction_breakdown, true)}
-              <div class="sector-tickers"><span>代表标的：</span>${tickers}</div>
+              <div class="sector-tickers"><span>近期热议标的：</span>${tickers}</div>
             </div>
             <div class="explainer ${b.cls}">
               <p><span class="exp-tag exp-tag-what">看什么</span><span class="exp-text">覆盖：${esc(sec.scope_zh || '—')}。</span></p>

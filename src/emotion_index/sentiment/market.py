@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from math import fsum, tanh
 from statistics import fmean
+from typing import Callable
 
 from emotion_index.domain.market import (
     CalibrationStatus,
@@ -221,8 +222,15 @@ def aggregate_market_text(
     weights: MarketWeights,
     *,
     platform_history: tuple[PlatformPolarityObservation, ...] = (),
+    sector_scores: tuple[PostSentiment, ...] | None = None,
+    sector_router: Callable[[MarketPost, PostSentiment | None], Sector] | None = None,
 ) -> MarketTextSnapshot:
-    """Aggregate all eligible posts for the market and each exclusive style bucket."""
+    """Aggregate eligible posts for the market (strictly isolated) and four style buckets.
+
+    BROAD_MARKET always uses only ``main_posts`` (``not exclude_from_market_index``) and
+    ``scores`` so dynamic sector routing and extra-budget consensus scores produce strictly
+    zero numerical drift on the headline market index.
+    """
     if audit.market != weights.market:
         raise ValueError("weights must belong to the observation market")
     platforms = weights.platforms
@@ -246,15 +254,48 @@ def aggregate_market_text(
         audit.market, trading_date, audit.window.cutoff_at, weights, platform_history,
     )
 
-    buckets = (_summarize_text(Sector.BROAD_MARKET, main_posts, eligible_scores, weights, calibrations),)
-    buckets += tuple(
-        _summarize_text(
-            sector,
-            tuple(item for item in main_posts if _effective_sector(item, eligible_scores) == sector),
-            eligible_scores,
-            weights,
-            calibrations,
+    broad_bucket = _summarize_text(Sector.BROAD_MARKET, main_posts, eligible_scores, weights, calibrations)
+
+    if sector_router is None and sector_scores is None:
+        style_buckets = tuple(
+            _summarize_text(
+                sector,
+                tuple(item for item in main_posts if _effective_sector(item, eligible_scores) == sector),
+                eligible_scores,
+                weights,
+                calibrations,
+            )
+            for sector in Sector if sector != Sector.BROAD_MARKET
         )
-        for sector in Sector if sector != Sector.BROAD_MARKET
-    )
-    return MarketTextSnapshot(audit, buckets)
+    else:
+        all_posts = audit.eligible_posts
+        all_eligible = set(all_posts)
+        style_score_map = dict(eligible_scores)
+        for score in (sector_scores or ()):
+            item = score.market_post
+            if item in all_eligible and item not in style_score_map:
+                style_score_map[item] = score
+        routed_by_sector: dict[Sector, list[MarketPost]] = {
+            sector: [] for sector in Sector if sector != Sector.BROAD_MARKET
+        }
+        for item in all_posts:
+            score_item = style_score_map.get(item)
+            target = (
+                sector_router(item, score_item)
+                if sector_router is not None
+                else _effective_sector(item, style_score_map)
+            )
+            if target in routed_by_sector:
+                routed_by_sector[target].append(item)
+        style_buckets = tuple(
+            _summarize_text(
+                sector,
+                tuple(routed_by_sector[sector]),
+                style_score_map,
+                weights,
+                calibrations,
+            )
+            for sector in Sector if sector != Sector.BROAD_MARKET
+        )
+
+    return MarketTextSnapshot(audit, (broad_bucket, *style_buckets))

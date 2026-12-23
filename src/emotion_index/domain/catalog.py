@@ -24,46 +24,38 @@ SECTOR_EN_NAMES = {
 SECTOR_META: dict[str, dict[str, dict[str, str]]] = {
     "CN": {
         "TECH_GROWTH": {
-            "scope": "光模块、存储芯片、国产 AI 算力与科创成长",
+            "scope": "半导体、光模块、存储芯片、AI 算力、软件通信与高端制造",
             "anchor": "创业板指 + 科创50",
-            "tickers": "科创50 ETF / 中际旭创 / 兆易创新 / 寒武纪",
         },
         "CYCLICAL_FINANCE": {
-            "scope": "银行、券商、保险、有色资源与工业周期",
+            "scope": "银行、券商、保险、有色资源、煤炭化工与工业周期",
             "anchor": "银行 ETF",
-            "tickers": "银行 ETF / 证券 ETF / 东方财富 / 紫金矿业",
         },
         "DEFENSIVE_DIVIDEND": {
-            "scope": "高股息红利、水电、煤炭、油气与运营商",
+            "scope": "高股息红利、水电燃气、必需消费、白酒中药与电信运营",
             "anchor": "红利 ETF",
-            "tickers": "红利 ETF / 长江电力 / 中国神华 / 中国移动",
         },
         "HIGH_BETA_THEME": {
-            "scope": "中证2000 小微盘、连板、游资与热门题材",
+            "scope": "中证2000 小微盘、北交所、传媒游戏与高弹性热门题材",
             "anchor": "中证2000 ETF",
-            "tickers": "中证2000 / 中证2000 ETF / 同花顺",
         },
     },
     "US": {
         "TECH_GROWTH": {
-            "scope": "AI 算力、光模块、存储芯片与大型科技成长股",
+            "scope": "AI 算力、半导体、光通信、存储芯片、云计算与大型科技成长",
             "anchor": "纳指100 ETF",
-            "tickers": "半导体 ETF / 英伟达 / 博通 / 美光 / 高意",
         },
         "CYCLICAL_FINANCE": {
-            "scope": "银行、券商、工业周期、能源与有色资源",
+            "scope": "银行券商、工业制造、传统能源、有色材料与可选消费周期",
             "anchor": "金融板块 ETF",
-            "tickers": "金融板块 ETF / 工业板块 ETF / 摩根大通 / 埃克森美孚 / 自由港",
         },
         "DEFENSIVE_DIVIDEND": {
-            "scope": "公用事业、必需消费、高股息、医疗与美债",
+            "scope": "公用事业、必需消费、高股息红利、医疗医药与美债防御",
             "anchor": "公用事业 ETF",
-            "tickers": "公用事业 ETF / 红利 ETF / 20年+美债 ETF / 医疗保健 ETF / 宝洁",
         },
         "HIGH_BETA_THEME": {
-            "scope": "罗素2000 小盘、加密资产代理股与高贝塔题材",
+            "scope": "罗素2000 小盘、加密资产代理、商业航天与高贝塔题材",
             "anchor": "罗素2000 ETF",
-            "tickers": "罗素2000 ETF / ARK创新 ETF / 特斯拉 / Palantir / MicroStrategy",
         },
     },
 }
@@ -181,6 +173,14 @@ US_TICKER_NAMES: dict[str, str] = {
     "RDDT": "Reddit",
     "BABA": "阿里巴巴",
     "PDD": "拼多多",
+    "JD": "京东",
+    "NIO": "蔚来",
+    "XPEV": "小鹏汽车",
+    "LI": "理想汽车",
+    "HIMS": "Hims & Hers 健康",
+    "AMC": "AMC 院线",
+    "TQQQ": "三倍做多纳指 ETF",
+    "SQQQ": "三倍做空纳指 ETF",
     "PYPL": "贝宝",
     "VRT": "维谛技术",
     "GEV": "GE Vernova",

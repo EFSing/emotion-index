@@ -10,11 +10,14 @@ from pathlib import Path
 from emotion_index.app.scoring import collect_market_scores
 from emotion_index.app.site_publish import publish_site
 from emotion_index.domain.ledger import LedgerEntry
-from emotion_index.domain.market import Market, Sector, VolumeFlag
+from emotion_index.domain.market import Market, MarketPost, PostSentiment, Sector, VolumeFlag
 from emotion_index.domain.models import parse_utc_timestamp
+from emotion_index.domain.ticker_extractor import CnTickerExtractor
 from emotion_index.integrations.capture import (
     REPORT_SESSIONS, load_capture_receipts, market_local_date, market_session_utc_bounds, utc_now,
 )
+from emotion_index.integrations.cn_catalog_sync import load_cn_stock_catalog
+from emotion_index.integrations.cn_industry_sync import maybe_refresh_cn_industry_catalog
 from emotion_index.integrations.consensus_store import (
     load_cn_display_names, load_cn_prefixed_display_codes, read_research_consensus_rows,
     resolve_consensus_attributions, rows_from_live_scoring,
@@ -25,15 +28,22 @@ from emotion_index.integrations.frozen_posts import has_session_capture, latest_
 from emotion_index.integrations.gdrive_sync import prune_raw_snapshots, sync_to_gdrive
 from emotion_index.integrations.ledger import EmotionLedger
 from emotion_index.integrations.notifier import notify_report
+from emotion_index.integrations.providers.cn_dragon_tiger import (
+    configured_cn_extra_holidays, load_cn_dragon_tiger_window,
+)
 from emotion_index.integrations.research_export import POINT_IN_TIME
 from emotion_index.integrations.storage import (
     atomic_publish_bytes, atomic_publish_html, read_optional_bytes, remove_if_present,
 )
+from emotion_index.integrations.us_industry_sync import load_us_industry_catalog, resolve_dynamic_us_industries
 from emotion_index.reporting.html_report import daily_summary, render_daily_html
-from emotion_index.research.consensus import ConsensusPostRecord, build_bull_bear_consensus
+from emotion_index.research.consensus import (
+    ConsensusPostRecord, build_bull_bear_consensus, compute_sector_top_tickers,
+)
 from emotion_index.research.market_anchor import build_market_anchors
 from emotion_index.research.three_track import build_market_snapshot
 from emotion_index.sentiment.market import aggregate_market_text
+from emotion_index.sources.filter import route_sector_by_industry
 
 
 @dataclass(frozen=True)
@@ -84,7 +94,63 @@ def _build_summary(
         scored.audit.window.window_start <= parse_utc_timestamp(source["first_usable_at"], "first_usable_at") <= cutoff_at
         for source in scoring_audit["sources"].values() if "first_usable_at" in source
     )
-    text = aggregate_market_text(scored.audit, scored.sentiments, scored.weights, platform_history=platform_history)
+    is_live_today = day == market_local_date(market, now)
+    _, sector_cfg = load_market_config(market)
+    sector_map = {symbol: sector.value for symbol, sector in sector_cfg.by_symbol}
+    cn_names = None
+    cn_prefixed_codes = None
+    cn_etfs = None
+    cn_indices = None
+    cn_extractor = None
+    dragon_tiger_by_ticker = None
+
+    if market is Market.CN:
+        cn_catalog = load_cn_stock_catalog()
+        cn_ind_doc = maybe_refresh_cn_industry_catalog(runtime, now=now, allow_network=is_live_today)
+        industry_lookup = cn_ind_doc.get("stock_industries") or {}
+        cn_etfs = cn_catalog.get("etfs") or {}
+        cn_indices = cn_catalog.get("indices") or {}
+        cn_names = load_cn_display_names()
+        cn_prefixed_codes = load_cn_prefixed_display_codes()
+        cn_extractor = CnTickerExtractor(cn_catalog)
+        cn_extra_holidays = configured_cn_extra_holidays()
+        dragon_tiger_by_ticker = load_cn_dragon_tiger_window(
+            runtime,
+            day,
+            today=market_local_date(Market.CN, now),
+            allow_fetch=is_live_today,
+            extra_holidays=cn_extra_holidays,
+        )
+    else:
+        us_candidates = [sym for item in scored.audit.eligible_posts for sym in item.post.tickers]
+        if is_live_today and us_candidates:
+            industry_lookup = resolve_dynamic_us_industries(
+                runtime, us_candidates, allow_network=True, now=now,
+            )
+        else:
+            industry_lookup = load_us_industry_catalog(runtime)
+
+    def _dynamic_sector_router(item: MarketPost, score_item: PostSentiment | None) -> Sector:
+        llm_sec = score_item.sector if score_item is not None else None
+        return route_sector_by_industry(
+            item.post,
+            market,
+            sector_cfg,
+            industry_lookup=industry_lookup,
+            cn_etfs=cn_etfs,
+            cn_indices=cn_indices,
+            cn_extractor=cn_extractor,
+            llm_sector=llm_sec,
+        )
+
+    text = aggregate_market_text(
+        scored.audit,
+        scored.sentiments,
+        scored.weights,
+        platform_history=platform_history,
+        sector_scores=scored.consensus_sentiments,
+        sector_router=_dynamic_sector_router,
+    )
     snapshot = build_market_snapshot(text, observations, anchors, volume_observed=volume_observed)
     eligible_receipts = [receipt for receipt in reversed(receipts) if receipt.finished_at <= cutoff_at]
     xueqiu_flags = next((receipt.flags for receipt in eligible_receipts if receipt.checked_xueqiu), ())
@@ -92,9 +158,45 @@ def _build_summary(
     capture_flags = (*xueqiu_flags, *douyin_flags)
     audit_json = json.dumps({"scoring": scoring_audit, "anchor": anchor_audit, "apewisdom_heat": heat}, allow_nan=False)
     summary = daily_summary(snapshot, history, audit_json, capture_flags)
+
+    raw_rows = [
+        *read_research_consensus_rows(runtime, market, as_of_date=day.isoformat(), window_days=5),
+        *rows_from_live_scoring(
+            day.isoformat(), scored.audit.eligible_posts, (*scored.sentiments, *scored.consensus_sentiments),
+        ),
+    ]
+    consensus_records = [ConsensusPostRecord(**row) for row in raw_rows]
+    top_tickers_by_sector = compute_sector_top_tickers(
+        market,
+        consensus_records,
+        as_of_date=day.isoformat(),
+        window_days=5,
+        industry_lookup=industry_lookup,
+        sector_map=sector_map,
+        cn_names=cn_names,
+        cn_etfs=cn_etfs,
+        cn_indices=cn_indices,
+        cn_prefixed_codes=cn_prefixed_codes,
+        limit=5,
+    )
+    for sec_code, sec_payload in summary["sectors"].items():
+        sec_payload["top_tickers"] = top_tickers_by_sector.get(sec_code, [])
+
     summary["bull_bear_consensus"] = _build_consensus_payload(
-        runtime, market, day.isoformat(), scored.audit.eligible_posts,
-        (*scored.sentiments, *scored.consensus_sentiments), allow_peak=allow_peak,
+        runtime,
+        market,
+        day.isoformat(),
+        scored.audit.eligible_posts,
+        (*scored.sentiments, *scored.consensus_sentiments),
+        allow_peak=allow_peak,
+        records=consensus_records,
+        sector_map=sector_map,
+        cn_names=cn_names,
+        cn_prefixed_codes=cn_prefixed_codes,
+        industry_lookup=industry_lookup,
+        cn_etfs=cn_etfs,
+        cn_indices=cn_indices,
+        dragon_tiger_by_ticker=dragon_tiger_by_ticker,
     )
     if session == "weekend":
         summary["provenance"] = POINT_IN_TIME
@@ -102,28 +204,64 @@ def _build_summary(
 
 
 def _build_consensus_payload(
-    runtime: Path, market: Market, as_of_date: str, eligible_posts, sentiments, *, allow_peak: bool = False,
+    runtime: Path,
+    market: Market,
+    as_of_date: str,
+    eligible_posts,
+    sentiments,
+    *,
+    allow_peak: bool = False,
+    records: list[ConsensusPostRecord] | None = None,
+    sector_map: dict[str, str] | None = None,
+    cn_names: dict[str, str] | None = None,
+    cn_prefixed_codes: frozenset[str] | None = None,
+    industry_lookup: dict[str, str] | None = None,
+    cn_etfs: dict[str, str] | None = None,
+    cn_indices: dict[str, str] | None = None,
+    dragon_tiger_by_ticker: dict[str, dict] | None = None,
 ) -> dict:
-    _, sector_cfg = load_market_config(market)
-    sector_map = {symbol: sector.value for symbol, sector in sector_cfg.by_symbol}
-    cn_names = load_cn_display_names() if market is Market.CN else None
-    cn_prefixed_codes = load_cn_prefixed_display_codes() if market is Market.CN else None
-    raw_rows = [
-        *read_research_consensus_rows(runtime, market, as_of_date=as_of_date, window_days=5),
-        *rows_from_live_scoring(as_of_date, eligible_posts, sentiments),
-    ]
-    records = [ConsensusPostRecord(**row) for row in raw_rows]
+    if sector_map is None:
+        _, sector_cfg = load_market_config(market)
+        sector_map = {symbol: sector.value for symbol, sector in sector_cfg.by_symbol}
+    if market is Market.CN:
+        if cn_names is None:
+            cn_names = load_cn_display_names()
+        if cn_prefixed_codes is None:
+            cn_prefixed_codes = load_cn_prefixed_display_codes()
+    if records is None:
+        raw_rows = [
+            *read_research_consensus_rows(runtime, market, as_of_date=as_of_date, window_days=5),
+            *rows_from_live_scoring(as_of_date, eligible_posts, sentiments),
+        ]
+        records = [ConsensusPostRecord(**row) for row in raw_rows]
     _, attr_inputs = build_bull_bear_consensus(
-        market, records, as_of_date=as_of_date, sector_map=sector_map,
-        cn_names=cn_names, cn_prefixed_codes=cn_prefixed_codes,
+        market,
+        records,
+        as_of_date=as_of_date,
+        sector_map=sector_map,
+        cn_names=cn_names,
+        cn_prefixed_codes=cn_prefixed_codes,
+        industry_lookup=industry_lookup,
+        cn_etfs=cn_etfs,
+        cn_indices=cn_indices,
+        dragon_tiger_by_ticker=dragon_tiger_by_ticker,
     )
     attributions, attr_source = resolve_consensus_attributions(
         runtime, market, as_of_date, attr_inputs, allow_peak=allow_peak,
     )
     payload, _ = build_bull_bear_consensus(
-        market, records, as_of_date=as_of_date, sector_map=sector_map,
-        cn_names=cn_names, cn_prefixed_codes=cn_prefixed_codes,
-        attributions=attributions, attribution_source=attr_source,
+        market,
+        records,
+        as_of_date=as_of_date,
+        sector_map=sector_map,
+        cn_names=cn_names,
+        cn_prefixed_codes=cn_prefixed_codes,
+        attributions=attributions,
+        attribution_source=attr_source,
+        industry_lookup=industry_lookup,
+        cn_etfs=cn_etfs,
+        cn_indices=cn_indices,
+        dragon_tiger_by_ticker=dragon_tiger_by_ticker,
     )
     return payload
 

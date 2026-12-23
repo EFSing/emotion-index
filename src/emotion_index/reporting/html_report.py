@@ -656,8 +656,7 @@ def _render_methodology_details(market_code: str) -> str:
         f'<div class="method-item">'
         f'<strong>{html.escape(SECTOR_NAMES[code])}（<code>{code}</code>）</strong>'
         f'<span>覆盖领域：{html.escape(meta[code]["scope"])}；</span>'
-        f'<span>盘面锚：{html.escape(meta[code]["anchor"])}；</span>'
-        f'<span>代表路由标的：{html.escape(meta[code]["tickers"])}。</span>'
+        f'<span>盘面锚：{html.escape(meta[code]["anchor"])}。</span>'
         f'</div>'
         for code in SECTOR_ORDER
     )
@@ -678,8 +677,9 @@ def _render_methodology_details(market_code: str) -> str:
         '<div class="method-block">'
         '<h3>1. 为什么划分「大盘 + 四大对称风格板块」？</h3>'
         '<p>本系统不做千股噪音撒网，而是将全市场帖子分为「大盘宏观宽基（BROAD_MARKET）」与「四大宏观风格板块」，'
-        '用来同时刻画整体风险偏好与内部资金轮动。帖子路由遵循三层优先级：① 股票/ETF 代码精确命中唯一板块；'
-        '② 中英文行业关键词匹配（跨板块冲突时回落大盘）；③ 送审 DeepSeek 后结合全文语境做最终语义归类。</p>'
+        '用来同时刻画整体风险偏好与内部资金轮动。板块归类基于全市场行业词典动态路由（同花顺标准二级行业 / 美股中文行业）：'
+        '① 过滤纯宽基标的，将提及标的通过行业经济学结构先验映射至唯一风格（跨风格冲突防串台归大盘）；'
+        '② 无标的命中时回退中英文行业关键词与语义归类兜底。</p>'
         f'<div class="method-list">{sector_dl}</div>'
         '</div>'
         '<div class="method-block">'
@@ -852,6 +852,12 @@ def render_daily_html(summary_json: str) -> str:
             if reading["volume_zscore_20d"] is not None
             else '<span class="muted">预热中</span>' if reading.get("volume_flag") == "WARMUP" else "—"
         )
+        top_items = [t for t in (reading.get("top_tickers") or ()) if isinstance(t, dict)][:5]
+        if top_items:
+            top_names = " / ".join(str(t.get("name") or t.get("symbol") or "").strip() for t in top_items if t.get("name") or t.get("symbol"))
+            hot_tag = f'近期热议标的：{html.escape(top_names)}'
+        else:
+            hot_tag = "近期热议标的：近期热议样本累积中"
         sector_rows.append(
             f'<tr>'
             f'<th scope="row">'
@@ -859,7 +865,7 @@ def render_daily_html(summary_json: str) -> str:
             f'<div class="sector-scope">{html.escape(meta["scope"])}</div>'
             f'<div class="sector-tags">'
             f'<span class="mini-tag">盘面锚：{html.escape(meta["anchor"])}</span>'
-            f'<span class="mini-tag">路由：{html.escape(meta["tickers"])}</span>'
+            f'<span class="mini-tag">{hot_tag}</span>'
             f'</div>'
             f'</th>'
             f'<td class="num">'
@@ -1420,7 +1426,7 @@ def render_daily_html(summary_json: str) -> str:
     <div class="section-head">
       <div>
         <h2>四大风格板块温度与划分说明</h2>
-        <p class="section-sub">聚焦四大对称宏观风格，通过「代码精确匹配 + 行业关键词预路由 + DeepSeek 语义归类」追踪内部资金与情绪轮动</p>
+        <p class="section-sub">聚焦四大对称宏观风格，通过「全市场行业词典动态归类 + 宽基过滤防串台 + 关键词与语义兜底」追踪内部资金与情绪轮动</p>
       </div>
     </div>
     <div class="info-callout">{routing_summary}</div>

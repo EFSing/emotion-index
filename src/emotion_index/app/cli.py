@@ -15,8 +15,12 @@ from emotion_index.app.site_publish import publish_site
 from emotion_index.domain.market import Market
 from emotion_index.domain.models import parse_utc_timestamp
 from emotion_index.integrations.capture import capture_market, scheduled_session_date
+from emotion_index.integrations.cn_industry_sync import CATALOG_PATH as CN_INDUSTRY_PATH
+from emotion_index.integrations.cn_industry_sync import sync_cn_industry_catalog
 from emotion_index.integrations.deepseek_client import DEFAULT_DAILY_LIMIT
 from emotion_index.integrations.storage import atomic_publish_html, load_snapshot_fixture
+from emotion_index.integrations.us_industry_sync import CATALOG_PATH as US_INDUSTRY_PATH
+from emotion_index.integrations.us_industry_sync import sync_us_industry_catalog
 from emotion_index.reporting.html_report import render_html_report
 from emotion_index.research.summary import build_research_projection
 from emotion_index.sentiment.scorer import compute_emotion_index
@@ -118,6 +122,18 @@ def main(argv: list[str] | None = None) -> int:
     backfill_parser.add_argument("--allow-peak", action="store_true", help="Allow DeepSeek requests during peak hours")
     backfill_parser.add_argument("--include-bluesky", action="store_true", help="Include bounded US public feed pages")
 
+    sync_cn_parser = subparsers.add_parser(
+        "sync-cn-industries", help="Sync A-share industry catalog (THS primary, Sina fallback)",
+    )
+    sync_cn_parser.add_argument("--output", type=Path, default=CN_INDUSTRY_PATH, help="Target JSON path")
+    sync_cn_parser.add_argument("--no-fallback", action="store_true", help="Fail instead of falling back to Sina")
+
+    sync_us_parser = subparsers.add_parser(
+        "sync-us-industries", help="Sync US Chinese industry catalog baseline",
+    )
+    sync_us_parser.add_argument("--output", type=Path, default=US_INDUSTRY_PATH, help="Target JSON path")
+    sync_us_parser.add_argument("--offline", action="store_true", help="Build from curated built-in map only")
+
     args = parser.parse_args(argv)
     if args.command == "smoke":
         run_smoke(args.fixture, args.output_dir)
@@ -200,6 +216,25 @@ def main(argv: list[str] | None = None) -> int:
             command_parser.exit(2, f"{command_parser.prog}: {error}\n")
         for path in paths:
             print(path)
+        return 0
+    if args.command == "sync-cn-industries":
+        try:
+            catalog = sync_cn_industry_catalog(args.output, allow_fallback=not args.no_fallback)
+        except (OSError, ValueError, RuntimeError) as error:
+            sync_cn_parser.exit(2, f"{sync_cn_parser.prog}: {error}\n")
+        print(
+            f"{args.output} (source={catalog['source']}, industries={len(catalog['industries'])}, "
+            f"stocks={len(catalog['stock_industries'])})"
+        )
+        return 0
+    if args.command == "sync-us-industries":
+        try:
+            catalog = sync_us_industry_catalog(args.output, fetch_wikipedia=not args.offline)
+        except (OSError, ValueError, RuntimeError) as error:
+            sync_us_parser.exit(2, f"{sync_us_parser.prog}: {error}\n")
+        print(
+            f"{args.output} (source={catalog['source']}, symbols={len(catalog['industries'])})"
+        )
         return 0
     return 1
 

@@ -263,6 +263,49 @@ def _safe_public_str(value: object, *, max_len: int = 80) -> str | None:
     return cleaned
 
 
+def _top_tickers(raw_items: object) -> list[dict]:
+    items: list[dict] = []
+    for raw in _items(raw_items)[:5]:
+        row = _mapping(raw)
+        symbol = _safe_public_str(row.get("symbol"), max_len=24)
+        if not symbol:
+            continue
+        name = _safe_public_str(row.get("name"), max_len=60) or symbol
+        industry = _safe_public_str(row.get("industry"), max_len=24)
+        post_count = _count(row.get("post_count"))
+        if post_count is None:
+            continue
+        items.append({
+            "symbol": symbol,
+            "name": name,
+            "industry": industry,
+            "post_count": post_count,
+        })
+    return items
+
+
+def _dragon_tiger(raw_item: object) -> dict | None:
+    row = _mapping(raw_item)
+    if not row:
+        return None
+    appearances = _count(row.get("appearances"))
+    if appearances is None or appearances <= 0:
+        return None
+    on_latest = row.get("on_latest_day")
+    has_org = row.get("has_org")
+    has_hot = row.get("has_hot_money")
+    return {
+        "on_latest_day": bool(on_latest) if isinstance(on_latest, bool) else False,
+        "appearances": appearances,
+        "latest_date": _date(row.get("latest_date")),
+        "has_org": bool(has_org) if isinstance(has_org, bool) else False,
+        "org_net_value": _number(row.get("org_net_value")),
+        "has_hot_money": bool(has_hot) if isinstance(has_hot, bool) else False,
+        "hot_money_net_value": _number(row.get("hot_money_net_value")),
+        "limit_reason": _safe_public_str(row.get("limit_reason"), max_len=120) or "",
+    }
+
+
 def _consensus_row(raw_item: object, *, include_ratio_display: bool) -> dict | None:
     row = _mapping(raw_item)
     ticker = row.get("ticker")
@@ -271,6 +314,8 @@ def _consensus_row(raw_item: object, *, include_ratio_display: bool) -> dict | N
     display_code = _safe_public_str(row.get("display_code"), max_len=24) or ticker
     name = _safe_public_str(row.get("name"), max_len=80) or display_code
     sector = _enum(row.get("sector"), (*SECTOR_ORDER, "BROAD_MARKET", "UNCLASSIFIED"), "UNCLASSIFIED")
+    industry = _safe_public_str(row.get("industry"), max_len=24)
+    dragon_tiger = _dragon_tiger(row.get("dragon_tiger"))
     counts = {
         key: _count(row.get(key))
         for key in ("total_mentions", "scored_count", "bullish_count", "bearish_count", "neutral_count", "directional_count")
@@ -288,6 +333,8 @@ def _consensus_row(raw_item: object, *, include_ratio_display: bool) -> dict | N
         "display_code": display_code,
         "name": name,
         "sector": sector,
+        "industry": industry,
+        "dragon_tiger": dragon_tiger,
         **counts,
         "bull_ratio": bull_ratio,
         "bear_ratio": bear_ratio,
@@ -363,7 +410,7 @@ def _snapshot(
                 "name_en": SECTOR_EN_NAMES[code],
                 "scope_zh": SECTOR_META[market][code]["scope"],
                 "anchor_zh": SECTOR_META[market][code]["anchor"],
-                "representative_tickers": SECTOR_META[market][code]["tickers"].split(" / "),
+                "top_tickers": _top_tickers(_mapping(sectors.get(code)).get("top_tickers")),
                 **_track(_mapping(sectors.get(code))),
             } for code in SECTOR_ORDER
         },
