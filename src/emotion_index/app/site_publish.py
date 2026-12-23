@@ -3,11 +3,13 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from emotion_index.domain.industry_mapping import resolve_symbol_sector
 from emotion_index.domain.market import Market
 from emotion_index.integrations.file_lock import file_lock
 from emotion_index.integrations.frozen_posts import load_market_config
 from emotion_index.integrations.pages_publish import SitePublication, pages_settings, publish_pages, validate_site_bundle
 from emotion_index.integrations.site_store import load_site_inputs, write_site_bundle
+from emotion_index.integrations.us_industry_sync import load_us_industry_catalog
 from emotion_index.reporting.site_assets import FAVICON_SVG
 from emotion_index.reporting.site_html import render_site_html
 from emotion_index.research.site_projection import build_public_site_summary, build_site_view_model
@@ -40,7 +42,16 @@ def publish_site(
     with file_lock(runtime / "tmp" / "site-publish.lock"):
         inputs = load_site_inputs(runtime)
         _, us_sector_cfg = load_market_config(Market.US)
+        us_fallback = dict(us_sector_cfg.by_symbol)
+        us_industry_lookup = load_us_industry_catalog(runtime)
         us_sectors = {symbol: sector.value for symbol, sector in us_sector_cfg.by_symbol}
+        for sym in us_industry_lookup:
+            if sym not in us_sectors:
+                resolved = resolve_symbol_sector(
+                    Market.US, sym, industry_lookup=us_industry_lookup, fallback_sectors=us_fallback,
+                )
+                if resolved is not None:
+                    us_sectors[sym] = resolved.value
         view_model = build_site_view_model(
             inputs.summaries[Market.US], inputs.summaries[Market.CN],
             inputs.ledgers[Market.US], inputs.ledgers[Market.CN],

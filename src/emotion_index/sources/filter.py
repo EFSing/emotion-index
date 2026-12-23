@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from typing import Mapping
 
+from emotion_index.domain.industry_mapping import resolve_symbol_sector
 from emotion_index.domain.market import (
     Market,
     MarketPost,
@@ -13,7 +15,11 @@ from emotion_index.domain.market import (
     Sector,
 )
 from emotion_index.domain.models import ObservationWindow, SocialPost, SourceAuditSummary
-from emotion_index.domain.ticker_extractor import cn_symbol_variants
+from emotion_index.domain.ticker_extractor import (
+    CnTickerExtractor,
+    cn_symbol_variants,
+    extract_us_cashtags,
+)
 
 
 def filter_point_in_time_posts(
@@ -80,6 +86,61 @@ def route_market_post(post: SocialPost, sectors: MarketSectors) -> MarketPost:
         matches = _keyword_sectors(post.text.casefold(), sectors.by_keyword)
     sector = matches.pop() if len(matches) == 1 else Sector.BROAD_MARKET
     return MarketPost(post, sectors.market, sector)
+
+
+def route_sector_by_industry(
+    post: SocialPost,
+    market: Market,
+    sectors: MarketSectors,
+    *,
+    industry_lookup: Mapping[str, str] | None = None,
+    cn_etfs: Mapping[str, str] | None = None,
+    cn_indices: Mapping[str, str] | None = None,
+    cn_extractor: CnTickerExtractor | None = None,
+    llm_sector: Sector | None = None,
+) -> Sector:
+    """Dynamically route a post to one of the four style sectors via industry priors.
+
+    Rules:
+    1. Gather mentioned symbols (explicit tickers + full-market CN extractor / US $CASHTAG).
+    2. Ignore pure BROAD_MARKET and unrecognized symbols; map the rest via structural priors.
+    3. Unique style -> that style; 2+ distinct styles -> BROAD_MARKET (anti-cross-talk).
+    4. No non-broad symbol matched -> fall back to unique keyword match, then llm_sector.
+    """
+    raw_symbols: list[str] = list(post.tickers)
+    if market is Market.CN and cn_extractor is not None:
+        raw_symbols.extend(cn_extractor.extract(post.text))
+    elif market is Market.US:
+        raw_symbols.extend(extract_us_cashtags(post.text))
+
+    fallback_map = dict(sectors.by_symbol)
+    style_matches: set[Sector] = set()
+    for sym in raw_symbols:
+        resolved = resolve_symbol_sector(
+            market,
+            sym,
+            industry_lookup=industry_lookup,
+            cn_etfs=cn_etfs,
+            cn_indices=cn_indices,
+            fallback_sectors=fallback_map,
+        )
+        if resolved is not None and resolved is not Sector.BROAD_MARKET:
+            style_matches.add(resolved)
+
+    if len(style_matches) == 1:
+        return next(iter(style_matches))
+    if len(style_matches) > 1:
+        return Sector.BROAD_MARKET
+
+    kw_matches = _keyword_sectors(post.text.casefold(), sectors.by_keyword)
+    if len(kw_matches) == 1:
+        return next(iter(kw_matches))
+    if len(kw_matches) > 1:
+        return Sector.BROAD_MARKET
+
+    if llm_sector is not None and llm_sector is not Sector.BROAD_MARKET:
+        return llm_sector
+    return Sector.BROAD_MARKET
 
 
 def _keyword_sectors(text: str, keywords: tuple[tuple[str, Sector], ...]) -> set[Sector]:

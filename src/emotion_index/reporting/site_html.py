@@ -20,6 +20,7 @@ from emotion_index.domain.catalog import (
     SECTOR_NAMES,
     SECTOR_ORDER,
 )
+from emotion_index.domain.industry_mapping import format_dragon_tiger_display
 from emotion_index.reporting.site_assets import FAVICON_DATA_URI, PLOTLY_CDN_URL, SITE_CSS, SITE_JS
 
 _PLATFORM_STATUS_MAP: dict[str, tuple[str, str]] = {
@@ -721,10 +722,19 @@ def _render_sector_cards(snap: Mapping[str, Any]) -> str:
             f'<span class="micro-tag {"is-danger" if f in DANGER_FLAGS else "is-warn"}">{_e(FLAG_NAMES.get(f, f))}</span>'
             for f in (sec.get("divergence_flags") or ())
         )
-        tickers = "".join(
-            f'<span class="ticker-pill">{_e(t)}</span>'
-            for t in (sec.get("representative_tickers") or ())
-        )
+        top_items = [t for t in (sec.get("top_tickers") or ()) if isinstance(t, Mapping)][:5]
+        if top_items:
+            pill_parts = []
+            for t in top_items:
+                t_name = str(t.get("name") or t.get("symbol") or "").strip()
+                t_ind = str(t.get("industry") or "").strip()
+                t_cnt = t.get("post_count")
+                tip_bits = [b for b in (t_ind, f"近5日 {int(t_cnt)} 帖" if _is_num(t_cnt) else "") if b]
+                tip_attr = f' title="{_e(" · ".join(tip_bits))}"' if tip_bits else ""
+                pill_parts.append(f'<span class="ticker-pill"{tip_attr}>{_e(t_name)}</span>')
+            tickers_html = "".join(pill_parts)
+        else:
+            tickers_html = '<span class="sector-tickers-empty">近期热议样本累积中</span>'
         cards.append(
             f'<article class="sector-card {band_cls}">'
             '<div class="sector-body">'
@@ -748,7 +758,7 @@ def _render_sector_cards(snap: Mapping[str, Any]) -> str:
             f'<div class="sector-metric-cell"><div class="sector-metric-k">狂热 / 恐慌</div><div class="sector-metric-v">{_fmt_pct(sec.get("euphoria_ratio"), 0)} / {_fmt_pct(sec.get("panic_ratio"), 0)}</div></div>'
             "</div>"
             f'{_render_direction_bar(sec.get("direction_breakdown"), show_sample_badge=True)}'
-            f'<div class="sector-tickers"><span>代表标的：</span>{tickers}</div>'
+            f'<div class="sector-tickers"><span>近期热议标的：</span>{tickers_html}</div>'
             "</div>"
             f'{_explainer(f"覆盖：{sec.get("scope_zh") or "—"}。", _explain_sector(sec, is_weekend=is_weekend), band_cls)}'
             "</article>"
@@ -858,9 +868,28 @@ def _render_apewisdom_block(snap: Mapping[str, Any]) -> str:
 def _consensus_name_html(item: Mapping[str, Any]) -> str:
     code = str(item.get("display_code") or item.get("ticker") or "").strip()
     name = str(item.get("name") or "").strip()
+    parts = []
     if name and name != code:
-        return f'<span class="consensus-name">{_e(name)}</span><span class="consensus-code tabular">{_e(code)}</span>'
-    return f'<span class="consensus-name tabular">{_e(code or name)}</span>'
+        parts.append(f'<span class="consensus-name">{_e(name)}</span><span class="consensus-code tabular">{_e(code)}</span>')
+    else:
+        parts.append(f'<span class="consensus-name tabular">{_e(code or name)}</span>')
+    industry = str(item.get("industry") or "").strip()
+    if industry:
+        parts.append(f'<span class="industry-badge">{_e(industry)}</span>')
+    dt_info = format_dragon_tiger_display(item.get("dragon_tiger"))
+    if dt_info is not None:
+        parts.append(
+            f'<span class="dt-badge is-{_e(dt_info["badge_tone"])}" '
+            f'title="{_e(dt_info["tooltip_text"])}">{_e(dt_info["badge_text"])}</span>'
+        )
+    return "".join(parts)
+
+
+def _consensus_dt_meta_html(item: Mapping[str, Any]) -> str:
+    dt_info = format_dragon_tiger_display(item.get("dragon_tiger"))
+    if dt_info is None or not dt_info["detail_text"]:
+        return ""
+    return f'<div class="consensus-dt-meta tabular">{_e(dt_info["detail_text"])}</div>'
 
 
 def _consensus_ratio_text(item: Mapping[str, Any], side: str) -> str:
@@ -877,6 +906,7 @@ def _consensus_ratio_text(item: Mapping[str, Any], side: str) -> str:
 def _render_consensus_row(item: Mapping[str, Any], rank: int, side: str) -> str:
     rank_cls = "consensus-rank is-top" if rank <= 3 else "consensus-rank"
     reason = str(item.get("reason") or "").strip()
+    dt_meta_html = _consensus_dt_meta_html(item)
     reason_html = f'<div class="consensus-reason">{_e(reason)}</div>' if reason else ""
     ratio_text = _consensus_ratio_text(item, side)
     n_count = _fmt_int(item.get("directional_count"))
@@ -892,6 +922,7 @@ def _render_consensus_row(item: Mapping[str, Any], rank: int, side: str) -> str:
         f'<span class="consensus-n tabular">{n_count} 帖</span>'
         "</div>"
         "</div>"
+        f"{dt_meta_html}"
         f"{reason_html}"
         "</li>"
     )
@@ -903,9 +934,10 @@ def _render_contested_row(item: Mapping[str, Any]) -> str:
     total = bull_pct + bear_pct
     wb = (bull_pct / total * 100.0) if total > 0.0 else 50.0
     ws = max(0.0, 100.0 - wb)
+    dt_meta_html = _consensus_dt_meta_html(item)
     return (
         '<li class="contested-item">'
-        f'<div class="consensus-name-wrap">{_consensus_name_html(item)}</div>'
+        f'<div class="consensus-contested-head"><div class="consensus-name-wrap">{_consensus_name_html(item)}</div>{dt_meta_html}</div>'
         '<div class="contested-right">'
         f'<span class="contested-readout tabular"><span class="is-bull">{round(bull_pct)}% 多</span> / <span class="is-bear">{round(bear_pct)}% 空</span></span>'
         f'<div class="contested-bar">'

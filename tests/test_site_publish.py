@@ -129,8 +129,10 @@ class SiteProjectionTests(unittest.TestCase):
         for sector in SECTOR_ORDER:
             metadata = us["latest_close"]["sectors"][sector]
             self.assertTrue(all(metadata[key] for key in (
-                "name_zh", "name_en", "scope_zh", "anchor_zh", "representative_tickers",
+                "name_zh", "name_en", "scope_zh", "anchor_zh",
             )))
+            self.assertIsInstance(metadata["top_tickers"], list)
+            self.assertNotIn("representative_tickers", metadata)
             for metric in ("composite_score", "text_emotion_index", "anchor_score"):
                 self.assertEqual(us["series"]["sectors"][sector][metric], [None, metadata[metric]])
         self.assertEqual(len(us["latest"]["apewisdom_top"]), 15)

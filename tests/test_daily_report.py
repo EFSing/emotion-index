@@ -12,6 +12,7 @@ from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.error import URLError
 from urllib.parse import parse_qs, unquote, urlsplit
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -137,6 +138,18 @@ class DailyReportTests(unittest.TestCase):
         self.provider = self.enterContext(patch(
             "emotion_index.integrations.providers.http.urlopen", side_effect=self.public_api,
         ))
+        self.enterContext(patch(
+            "emotion_index.integrations.providers.cn_dragon_tiger.urlopen",
+            side_effect=URLError("offline dragon-tiger fixture"),
+        ))
+        self.enterContext(patch(
+            "emotion_index.integrations.cn_industry_sync.urlopen",
+            side_effect=AssertionError("Live CN industry network is forbidden"),
+        ))
+        self.enterContext(patch(
+            "emotion_index.integrations.us_industry_sync.urlopen",
+            side_effect=AssertionError("Live US industry network is forbidden"),
+        ))
         self.smtp = self.enterContext(patch("emotion_index.integrations.notifier.smtplib.SMTP"))
         self.smtp.return_value.__enter__.return_value.send_message.return_value = {}
         self.bark = self.enterContext(patch(
@@ -149,6 +162,8 @@ class DailyReportTests(unittest.TestCase):
             "EMOTION_INDEX_RCLONE_REMOTE": "workdrive", "EMOTION_INDEX_CN_MARKET_HOLIDAYS": "",
             "EMOTION_INDEX_US_MARKET_HOLIDAYS": "", "EMOTION_INDEX_SMTP_TLS": "starttls",
             "EMOTION_INDEX_SMTP_PORT": "587", "EMOTION_INDEX_DOUYIN_ENABLED": "0",
+            "EMOTION_INDEX_HITHINK_API_KEY": "", "HITHINK_FINANCE_API_KEY": "",
+            "EMOTION_INDEX_FINNHUB_API_KEY": "", "EMOTION_INDEX_FINNHUB_TOKEN": "",
         }))
 
     def public_api(self, request, timeout):
@@ -870,17 +885,20 @@ class DailyReportTests(unittest.TestCase):
             self.assertIn("方法论与指标口径手册", rendered)
             self.assertIn("声量基线冷启动预热中", rendered)
             self.assertIn("北京时间", rendered)
-            self.assertEqual(rendered.count("代表路由标的："), 4)
+            self.assertEqual(rendered.count("近期热议标的："), 4)
+            self.assertNotIn("代表路由标的：", rendered)
             self.assertNotIn("代表路由代码", rendered)
 
         cn_anchors = ["sh000001", "sh000300", "sh000688", "sh510880", "sh512800", "sh563300", "sz399006"]
         self.assertEqual(cn_summary["audit"]["anchor"]["eligible_observations"], cn_anchors)
         self.assertIn("创业板指 + 科创50", cn_body)
         self.assertIn("上证指数 + 沪深300 量比加权涨跌", cn_body)
-        self.assertIn("科创50 ETF / 中际旭创", cn_body)
-        self.assertIn("银行 ETF / 证券 ETF", cn_body)
-        self.assertIn("红利 ETF / 长江电力", cn_body)
-        self.assertIn("中证2000 / 中证2000 ETF", cn_body)
+        self.assertIn("全市场行业词典动态归类", cn_body)
+        self.assertIn("近期热议样本累积中", cn_body)
+        self.assertNotIn("科创50 ETF / 中际旭创", cn_body)
+        self.assertNotIn("银行 ETF / 证券 ETF", cn_body)
+        self.assertNotIn("红利 ETF / 长江电力", cn_body)
+        self.assertNotIn("中证2000 / 中证2000 ETF", cn_body)
         self.assertIn(
             "客观盘面锚已校验标的（7 个）：上证指数、沪深300、科创50、红利 ETF、银行 ETF、中证2000 ETF、创业板指",
             cn_body,
@@ -891,8 +909,9 @@ class DailyReportTests(unittest.TestCase):
         us_anchors = ["cnn_fear_and_greed", "IWM", "QQQ", "SPY", "XLF", "XLU", "^VIX"]
         self.assertEqual(us_summary["audit"]["anchor"]["eligible_observations"], us_anchors)
         self.assertIn("标普500 ETF + CNN 恐慌贪婪指数 + VIX 恐慌指数水平及 5 日变动", us_body)
-        self.assertIn("半导体 ETF / 英伟达", us_body)
-        self.assertIn("罗素2000 ETF / ARK创新 ETF / 特斯拉", us_body)
+        self.assertIn("全市场行业词典动态归类", us_body)
+        self.assertNotIn("半导体 ETF / 英伟达", us_body)
+        self.assertNotIn("罗素2000 ETF / ARK创新 ETF / 特斯拉", us_body)
         self.assertIn(
             "客观盘面锚已校验标的（7 个）：CNN 恐慌贪婪指数、罗素2000 ETF、纳指100 ETF、标普500 ETF、"
             "金融板块 ETF、公用事业 ETF、VIX 恐慌指数",
