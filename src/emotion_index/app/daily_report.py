@@ -16,7 +16,8 @@ from emotion_index.integrations.capture import (
     REPORT_SESSIONS, load_capture_receipts, market_local_date, market_session_utc_bounds, utc_now,
 )
 from emotion_index.integrations.consensus_store import (
-    load_cn_display_names, read_research_consensus_rows, resolve_consensus_attributions, rows_from_live_scoring,
+    load_cn_display_names, load_cn_prefixed_display_codes, read_research_consensus_rows,
+    resolve_consensus_attributions, rows_from_live_scoring,
 )
 from emotion_index.integrations.file_lock import file_lock
 from emotion_index.integrations.frozen_anchors import load_market_anchors
@@ -105,19 +106,22 @@ def _build_consensus_payload(
     _, sector_cfg = load_market_config(market)
     sector_map = {symbol: sector.value for symbol, sector in sector_cfg.by_symbol}
     cn_names = load_cn_display_names() if market is Market.CN else None
+    cn_prefixed_codes = load_cn_prefixed_display_codes() if market is Market.CN else None
     raw_rows = [
         *read_research_consensus_rows(runtime, market, as_of_date=as_of_date, window_days=5),
         *rows_from_live_scoring(as_of_date, eligible_posts, sentiments),
     ]
     records = [ConsensusPostRecord(**row) for row in raw_rows]
     _, attr_inputs = build_bull_bear_consensus(
-        market, records, as_of_date=as_of_date, sector_map=sector_map, cn_names=cn_names,
+        market, records, as_of_date=as_of_date, sector_map=sector_map,
+        cn_names=cn_names, cn_prefixed_codes=cn_prefixed_codes,
     )
     attributions, attr_source = resolve_consensus_attributions(
         runtime, market, as_of_date, attr_inputs, allow_peak=allow_peak,
     )
     payload, _ = build_bull_bear_consensus(
-        market, records, as_of_date=as_of_date, sector_map=sector_map, cn_names=cn_names,
+        market, records, as_of_date=as_of_date, sector_map=sector_map,
+        cn_names=cn_names, cn_prefixed_codes=cn_prefixed_codes,
         attributions=attributions, attribution_source=attr_source,
     )
     return payload

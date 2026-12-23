@@ -23,12 +23,23 @@ from emotion_index.domain.market import (
 )
 from emotion_index.domain.models import ObservationWindow, SocialPost
 from emotion_index.domain.ticker_extractor import CnTickerExtractor, extract_cn_tickers, extract_us_cashtags
-from emotion_index.integrations.cn_catalog_sync import load_cn_stock_catalog
+from emotion_index.integrations.cn_catalog_sync import (
+    DEFAULT_CN_INDICES,
+    build_cn_stock_catalog,
+    load_cn_stock_catalog,
+)
 from emotion_index.integrations.consensus_store import (
+    load_cn_display_names,
+    load_cn_prefixed_display_codes,
     read_research_consensus_rows,
     resolve_consensus_attributions,
 )
-from emotion_index.integrations.deepseek_client import ATTRIBUTION_SYSTEM_PROMPT, DeepSeekClient
+from emotion_index.integrations.deepseek_client import (
+    ATTRIBUTION_PROMPT_VERSION,
+    ATTRIBUTION_SYSTEM_PROMPT,
+    DeepSeekClient,
+)
+from emotion_index.integrations.score_cache import ScoreCache
 from emotion_index.integrations.frozen_posts import (
     US_DISCUSSION_SYMBOLS,
     _apewisdom_ticker,
@@ -41,6 +52,7 @@ from emotion_index.reporting.site_html import render_site_html
 from emotion_index.research.consensus import (
     ConsensusPostRecord,
     build_bull_bear_consensus,
+    canonicalize_consensus_ticker,
     format_consensus_ratio,
 )
 from emotion_index.research.site_projection import build_public_site_summary, build_site_view_model
@@ -276,9 +288,67 @@ class CnAndUsTickerExtractorTests(unittest.TestCase):
         catalog = load_cn_stock_catalog()
         self.assertGreaterEqual(len(catalog["stocks"]), 5000)
         self.assertGreaterEqual(len(catalog["etfs"]), 1000)
+        self.assertGreaterEqual(len(catalog["indices"]), 14)
         self.assertGreaterEqual(len(catalog["aliases"]), 40)
         self.assertIn("SH600519", catalog["stocks"])
         self.assertIn("SZ300750", catalog["stocks"])
+        self.assertEqual(catalog["indices"]["SH000001"], "上证指数")
+        self.assertEqual(catalog["indices"]["SZ399006"], "创业板指")
+        self.assertEqual(catalog["indices"]["SH000300"], "沪深300")
+        self.assertEqual(catalog["indices"]["BJ899050"], "北证50")
+        for code, name in DEFAULT_CN_INDICES.items():
+            self.assertEqual(catalog["indices"].get(code), name)
+
+        # Verify catalog refresh preserves indices section
+        def fake_fetcher(url: str, timeout: float):
+            if "node=hs_a" in url:
+                return [{"symbol": f"sh{600000 + i}", "name": f"股票{i}"} for i in range(4000)]
+            if "node=etf_hq_fund" in url:
+                return [{"symbol": f"sh{510000 + i}", "name": f"ETF{i}"} for i in range(200)]
+            return []
+
+        rebuilt = build_cn_stock_catalog(fetcher=fake_fetcher, delay_seconds=0.0)
+        self.assertEqual(rebuilt["indices"]["SH000001"], "上证指数")
+        self.assertEqual(rebuilt["indices"]["SZ399006"], "创业板指")
+        self.assertEqual(len(rebuilt["indices"]), len(DEFAULT_CN_INDICES))
+
+    def test_cn_000001_disambiguation_and_index_extraction(self):
+        catalog = load_cn_stock_catalog()
+        extractor = CnTickerExtractor(catalog)
+
+        # Explicit prefix/suffix must resolve accurately without double-matching bare code
+        self.assertEqual(extractor.extract("关注 SH000001 今日走势"), ("SH000001",))
+        self.assertEqual(extractor.extract("关注 000001.SH 今日走势"), ("SH000001",))
+        self.assertEqual(extractor.extract("关注 SZ000001 今日走势"), ("SZ000001",))
+        self.assertEqual(extractor.extract("关注 000001.SZ 今日走势"), ("SZ000001",))
+        self.assertEqual(extractor.extract("关注 $SH000001$ 与 $000001.SZ$"), ("SH000001", "SZ000001"))
+
+        # Bare 000001 context disambiguation
+        self.assertEqual(extractor.extract("大盘站稳3300点，000001尾盘拉升"), ("SH000001",))
+        self.assertEqual(extractor.extract("沪指回调，000001点位承压"), ("SH000001",))
+        self.assertEqual(extractor.extract("平安银行发布年报，000001分红提升"), ("SZ000001",))
+        self.assertEqual(extractor.extract("银行板块走强，关注000001估值修复"), ("SZ000001",))
+        # No context or conflicting context -> skip rather than misassigning
+        self.assertEqual(extractor.extract("今天关注一下000001"), ())
+        self.assertEqual(extractor.extract("大盘和银行股都在看000001"), ())
+        # Dollar-wrapped bare 000001 also disambiguates
+        self.assertEqual(extractor.extract("上证指数弱势，$000001$翻绿"), ("SH000001",))
+        self.assertEqual(extractor.extract("平安业绩好，$000001$反弹"), ("SZ000001",))
+
+        # Index names & other colliding 6-digit codes
+        self.assertEqual(extractor.extract("创业板指和科创50领涨，北证50活跃"), ("SZ399006", "SH000688", "BJ899050"))
+        self.assertEqual(extractor.extract("关注399006反弹机会"), ("SZ399006",))
+        self.assertEqual(extractor.extract("今天看了000002"), ())
+        self.assertEqual(extractor.extract("万科000002企稳"), ("SZ000002",))
+        self.assertEqual(extractor.extract("A股指数000002走强"), ("SH000002",))
+
+        # Display code prefix policy
+        prefixed = load_cn_prefixed_display_codes()
+        self.assertIn("SH000001", prefixed)
+        self.assertIn("SZ000001", prefixed)
+        self.assertIn("SZ399006", prefixed)
+        self.assertNotIn("SH600900", prefixed)
+        self.assertNotIn("SZ300059", prefixed)
 
     def test_cn_ticker_extractor_codes_names_aliases_and_false_positive_guards(self):
         catalog = load_cn_stock_catalog()
@@ -447,10 +517,100 @@ class BullBearConsensusAndAttributionTests(unittest.TestCase):
         self.assertEqual(format_consensus_ratio(0.95), "95%")
         self.assertEqual(format_consensus_ratio(0.812), "81%")
 
+    def test_us_crypto_dot_x_merge_and_names(self):
+        self.assertEqual(canonicalize_consensus_ticker(Market.US, "BTC.X"), ("BTC", "BTC"))
+        self.assertEqual(canonicalize_consensus_ticker(Market.US, "eth.x"), ("ETH", "ETH"))
+        self.assertEqual(canonicalize_consensus_ticker(Market.US, "SOL.X"), ("SOL", "SOL"))
+        self.assertEqual(canonicalize_consensus_ticker(Market.US, ".X"), (".X", ".X"))
+        self.assertEqual(US_TICKER_NAMES["BTC"], "比特币")
+        self.assertEqual(US_TICKER_NAMES["ETH"], "以太坊")
+        self.assertEqual(US_TICKER_NAMES["SOL"], "索拉纳")
+        self.assertEqual(US_TICKER_NAMES["DOGE"], "狗狗币")
+        self.assertEqual(US_TICKER_NAMES["XRP"], "瑞波币")
+
+        records = [
+            ConsensusPostRecord("2026-12-10", "b1", ("BTC",), EmotionState.EUPHORIA_FOMO, 0.9, "BTC 突破前高"),
+            ConsensusPostRecord("2026-12-10", "b2", ("BTC.X",), EmotionState.OPTIMISTIC, 0.85, "比特币现货ETF净流入"),
+            ConsensusPostRecord("2026-12-10", "b3", ("BTC.X",), EmotionState.OPTIMISTIC, 0.8, "BTC 机构增持"),
+            ConsensusPostRecord("2026-12-10", "b4", ("BTC", "BTC.X"), EmotionState.OPTIMISTIC, 0.8, "比特币延续强势"),
+            ConsensusPostRecord("2026-12-10", "b5", ("BTC.X",), EmotionState.OPTIMISTIC, 0.75, "BTC 情绪高涨"),
+            ConsensusPostRecord("2026-12-10", "e1", ("ETH",), EmotionState.ANXIOUS, 0.8, "ETH 走势偏弱"),
+            ConsensusPostRecord("2026-12-10", "e2", ("ETH.X",), EmotionState.ANXIOUS, 0.8, "以太坊资金流出"),
+            ConsensusPostRecord("2026-12-10", "e3", ("ETH.X",), EmotionState.PANIC_CAPITULATION, 0.9, "ETH 跌破支撑"),
+            ConsensusPostRecord("2026-12-10", "e4", ("ETH",), EmotionState.ANXIOUS, 0.75, "以太坊质押回报下降"),
+            ConsensusPostRecord("2026-12-10", "e5", ("ETH.X",), EmotionState.ANXIOUS, 0.7, "ETH 短期承压"),
+        ]
+        payload, _ = build_bull_bear_consensus(Market.US, records, as_of_date="2026-12-10")
+        bull_tickers = [r["ticker"] for r in payload["bullish_top"]]
+        bear_tickers = [r["ticker"] for r in payload["bearish_top"]]
+        self.assertEqual(bull_tickers, ["BTC"])
+        self.assertEqual(bear_tickers, ["ETH"])
+        self.assertEqual(payload["bullish_top"][0]["name"], "比特币")
+        self.assertEqual(payload["bullish_top"][0]["directional_count"], 5)
+        self.assertEqual(payload["bearish_top"][0]["name"], "以太坊")
+        self.assertEqual(payload["bearish_top"][0]["directional_count"], 5)
+
+    def test_multi_ticker_reason_selection_prevents_cross_talk(self):
+        records = [
+            # QCOM: co-occurs with BB where reason_short talks only about BB -> MUST be filtered out!
+            ConsensusPostRecord("2026-12-10", "q1", ("QCOM", "BB"), EmotionState.OPTIMISTIC, 0.99, "BB 财报大超预期带动股价飙升"),
+            ConsensusPostRecord("2026-12-10", "q2", ("QCOM", "BB"), EmotionState.OPTIMISTIC, 0.95, "BlackBerry 安全订单增长"),
+            # Generic multi-ticker comment (mentions neither QCOM nor BB) -> Tier 3 fallback
+            ConsensusPostRecord("2026-12-10", "q3", ("QCOM", "BB"), EmotionState.OPTIMISTIC, 0.70, "科技板块整体风险偏好回升"),
+            # Multi-ticker comment explicitly mentioning target QCOM -> Tier 2
+            ConsensusPostRecord("2026-12-10", "q4", ("QCOM", "BB"), EmotionState.OPTIMISTIC, 0.80, "高通骁龙新品获大厂采用"),
+            # Single-ticker comment -> Tier 1 (highest priority even with lower confidence)
+            ConsensusPostRecord("2026-12-10", "q5", ("QCOM",), EmotionState.OPTIMISTIC, 0.60, "移动芯片周期底部回暖"),
+            # CBRS: all co-occurring reasons talk only about Nvidia -> MUST all be filtered out!
+            ConsensusPostRecord("2026-12-10", "c1", ("CBRS", "NVDA"), EmotionState.EUPHORIA_FOMO, 0.95, "英伟达算力需求持续超预期"),
+            ConsensusPostRecord("2026-12-10", "c2", ("CBRS", "NVDA"), EmotionState.OPTIMISTIC, 0.90, "NVDA 新一代芯片量产提速"),
+            ConsensusPostRecord("2026-12-10", "c3", ("CBRS", "NVDA"), EmotionState.OPTIMISTIC, 0.85, "Nvidia 数据中心毛利率走高"),
+            ConsensusPostRecord("2026-12-10", "c4", ("CBRS", "NVDA"), EmotionState.OPTIMISTIC, 0.80, "英伟达获机构上调目标价"),
+            ConsensusPostRecord("2026-12-10", "c5", ("CBRS", "NVDA"), EmotionState.OPTIMISTIC, 0.75, "NVDA 财报指引乐观"),
+        ]
+        payload, attr_inputs = build_bull_bear_consensus(Market.US, records, as_of_date="2026-12-10")
+        inputs_by_ticker = {item["ticker"]: item["reasons"] for item in attr_inputs}
+        rows_by_ticker = {row["ticker"]: row for row in payload["bullish_top"]}
+
+        qcom_reasons = inputs_by_ticker["QCOM"]
+        self.assertEqual(qcom_reasons[0], "移动芯片周期底部回暖")  # Tier 1 first
+        self.assertEqual(qcom_reasons[1], "高通骁龙新品获大厂采用")  # Tier 2 second
+        self.assertEqual(qcom_reasons[2], "科技板块整体风险偏好回升")  # Tier 3 supplement
+        self.assertFalse(any("BB" in r or "BlackBerry" in r for r in qcom_reasons))
+        # Offline fallback also respects the same priority
+        self.assertEqual(rows_by_ticker["QCOM"]["reason"], "移动芯片周期底部回暖")
+
+        # CBRS must have zero Nvidia-contaminated reasons in both prompt input and fallback
+        self.assertEqual(inputs_by_ticker["CBRS"], [])
+        self.assertEqual(rows_by_ticker["CBRS"]["reason"], "")
+
+    def test_cn_consensus_display_code_prefixes_indices_and_collisions(self):
+        cn_names = load_cn_display_names()
+        cn_prefixed = load_cn_prefixed_display_codes()
+        records = []
+        for idx in range(5):
+            records.append(ConsensusPostRecord("2026-12-10", f"sh-{idx}", ("SH000001",), EmotionState.OPTIMISTIC, 0.8, "上证指数放量企稳"))
+            records.append(ConsensusPostRecord("2026-12-10", f"sz-{idx}", ("SZ000001",), EmotionState.ANXIOUS, 0.8, "平安银行净息差承压"))
+            records.append(ConsensusPostRecord("2026-12-10", f"cy-{idx}", ("SZ399006",), EmotionState.OPTIMISTIC, 0.85, "创业板指成长股活跃"))
+            records.append(ConsensusPostRecord("2026-12-10", f"ld-{idx}", ("SH600900",), EmotionState.OPTIMISTIC, 0.75, "长江电力红利防御受青睐"))
+            records.append(ConsensusPostRecord("2026-12-10", f"df-{idx}", ("SZ300059",), EmotionState.OPTIMISTIC, 0.75, "东方财富两融活跃"))
+
+        payload, _ = build_bull_bear_consensus(
+            Market.CN, records, as_of_date="2026-12-10", cn_names=cn_names, cn_prefixed_codes=cn_prefixed,
+        )
+        all_rows = {row["ticker"]: row for row in (*payload["bullish_top"], *payload["bearish_top"])}
+        self.assertEqual((all_rows["SH000001"]["name"], all_rows["SH000001"]["display_code"]), ("上证指数", "SH000001"))
+        self.assertEqual((all_rows["SZ000001"]["name"], all_rows["SZ000001"]["display_code"]), ("平安银行", "SZ000001"))
+        self.assertEqual((all_rows["SZ399006"]["name"], all_rows["SZ399006"]["display_code"]), ("创业板指", "SZ399006"))
+        self.assertEqual((all_rows["SH600900"]["name"], all_rows["SH600900"]["display_code"]), ("长江电力", "600900"))
+        self.assertEqual((all_rows["SZ300059"]["name"], all_rows["SZ300059"]["display_code"]), ("东方财富", "300059"))
+
     def test_batch_attribution_prompt_cache_and_offline_fallback(self):
-        # Verify Chinese financial unit rule is explicitly enforced in system prompt
+        # Verify Chinese financial unit rule and anti-cross-talk rule are explicitly enforced
+        self.assertEqual(ATTRIBUTION_PROMPT_VERSION, "consensus_attribution_v2")
         self.assertIn("万亿", ATTRIBUTION_SYSTEM_PROMPT)
         self.assertIn("严禁", ATTRIBUTION_SYSTEM_PROMPT)
+        self.assertIn("张冠李戴", ATTRIBUTION_SYSTEM_PROMPT)
 
         attr_inputs = [
             {"ticker": "NVDA", "name": "英伟达", "direction": "BULLISH", "reasons": ["算力订单饱满", "数据中心增长"]},
@@ -459,7 +619,21 @@ class BullBearConsensusAndAttributionTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             runtime = Path(tmp)
-            # 1) Offline / missing key degrades cleanly to FALLBACK
+            # Pre-seed an old v1 cache entry; v2 lookup must NOT hit it
+            from hashlib import sha256
+            payload_hash = sha256(
+                json.dumps(attr_inputs, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+            cache_path = runtime / "cache" / "llm_scores.sqlite"
+            with ScoreCache(cache_path) as cache:
+                cache.connection.execute(
+                    "INSERT INTO consensus_attributions VALUES (?, ?, ?, ?, ?, ?)",
+                    ("US", "2026-12-10", payload_hash, "consensus_attribution_v1", "deepseek-flash",
+                     json.dumps({"NVDA": "旧版串台缓存"}, ensure_ascii=False)),
+                )
+                cache.connection.commit()
+
+            # 1) Offline / missing key degrades cleanly to FALLBACK (ignoring v1 cache)
             with patch.dict(os.environ, {}, clear=True):
                 attrs, source = resolve_consensus_attributions(
                     runtime, Market.US, "2026-12-10", attr_inputs, allow_peak=True,

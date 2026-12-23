@@ -118,6 +118,25 @@ def resolve_consensus_attributions(
 def load_cn_display_names() -> dict[str, str]:
     catalog = load_cn_stock_catalog()
     names: dict[str, str] = {}
+    names.update(catalog.get("indices") or {})
     names.update(catalog.get("stocks") or {})
     names.update(catalog.get("etfs") or {})
     return names
+
+
+def load_cn_prefixed_display_codes() -> frozenset[str]:
+    """Return canonical CN symbols that must keep exchange prefixes in consensus display."""
+    catalog = load_cn_stock_catalog()
+    indices = set((catalog.get("indices") or {}).keys())
+    by_digits: dict[str, set[str]] = {}
+    for section in ("stocks", "etfs", "indices"):
+        for code in (catalog.get(section) or {}):
+            if isinstance(code, str) and len(code) == 8:
+                by_digits.setdefault(code[2:], set()).add(code)
+    colliding = {
+        code
+        for codes in by_digits.values()
+        if len(codes) > 1
+        for code in codes
+    }
+    return frozenset(indices | colliding)
