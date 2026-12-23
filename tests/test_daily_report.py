@@ -377,8 +377,8 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(sum(us["audit"]["scoring"]["sector_pre_routed_counts"].values()), 10)
         self.assertEqual(us["audit"]["scoring"]["deduplicated_same_text_count"], 0)
         self.assertEqual(us["audit"]["scoring"]["native_sentiment_counts"], {"BULLISH": 0, "BEARISH": 0})
-        # 1 scoring request (cache miss in score_market) + 1 consensus attribution request (QQQ qualified in cli_report).
-        self.assertEqual(self.deepseek.call_count, 2)
+        # 1 scoring request (cache miss in score_market); 10 QQQ posts < 15 gate so no consensus attribution call.
+        self.assertEqual(self.deepseek.call_count, 1)
         self.assertEqual(us["post_count"], 10)
         self.assertEqual(us["audit"]["apewisdom_heat"]["ticker_count"], 1)
         self.assertEqual(us["audit"]["apewisdom_heat"]["tickers"][0]["ticker"], "QQQ")
@@ -406,7 +406,7 @@ class DailyReportTests(unittest.TestCase):
 
         self.deepseek.side_effect = TimeoutError
         cn_html, cn = self.verify_report(*self.cli_report(Market.CN, "--notify", "--sync"), Market.CN)
-        self.assertEqual(self.deepseek.call_count, 5)
+        self.assertEqual(self.deepseek.call_count, 4)
         self.assertEqual(cn["cutoff_at"], cn_receipt["finished_at"])
         self.assertEqual(cn["scoring_mode"], "DEGRADED_LEXICON")
         self.assertEqual(cn["audit"]["scoring"]["daily_limit"], 300)
@@ -447,7 +447,7 @@ class DailyReportTests(unittest.TestCase):
         before = tuple(path.read_bytes() for path in us_paths)
         self.assertEqual(self.cli_report(Market.US), us_paths)
         self.assertEqual(tuple(path.read_bytes() for path in us_paths), before)
-        self.assertEqual(self.deepseek.call_count, 5)
+        self.assertEqual(self.deepseek.call_count, 4)
         self.assertEqual(len(us_ledger.path.read_bytes().splitlines()), 26)
 
     def test_cutoff_at_capture_start_excludes_later_responses_from_all_tracks(self):

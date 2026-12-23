@@ -9,7 +9,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from emotion_index.app.scoring import _select_dynamic_round_robin, collect_market_scores
+from emotion_index.app.scoring import (
+    DEFAULT_DYNAMIC_SCORING_BUDGET,
+    _select_dynamic_round_robin,
+    collect_market_scores,
+    configured_dynamic_scoring_budget,
+)
 from emotion_index.domain.catalog import SECTOR_ORDER, US_TICKER_NAMES
 from emotion_index.domain.market import (
     EmotionState,
@@ -50,10 +55,13 @@ from emotion_index.integrations.pages_publish import validate_site_bundle
 from emotion_index.integrations.providers.http import Response
 from emotion_index.reporting.site_html import render_site_html
 from emotion_index.research.consensus import (
+    MIN_DIRECTIONAL_POSTS,
+    WILSON_Z,
     ConsensusPostRecord,
     build_bull_bear_consensus,
     canonicalize_consensus_ticker,
     format_consensus_ratio,
+    wilson_score_lower_bound,
 )
 from emotion_index.research.site_projection import build_public_site_summary, build_site_view_model
 from emotion_index.research.three_track import build_market_snapshot
@@ -282,6 +290,158 @@ class DirectionBreakdownAndIsolationTests(unittest.TestCase):
         crwd_count = sum(1 for item in chosen if item.post.tickers == ("CRWD",))
         self.assertEqual((orcl_count, crwd_count), (3, 3))
 
+    def test_dynamic_budget_240_hot_ticker_spread_and_single_ticker_priority(self):
+        self.assertEqual(DEFAULT_DYNAMIC_SCORING_BUDGET, 240)
+        self.assertEqual(configured_dynamic_scoring_budget({}), 240)
+        self.assertEqual(configured_dynamic_scoring_budget({"EMOTION_INDEX_DYNAMIC_SCORING_BUDGET": "180"}), 180)
+        with self.assertRaises(ValueError):
+            configured_dynamic_scoring_budget({"EMOTION_INDEX_DYNAMIC_SCORING_BUDGET": "-1"})
+        with self.assertRaises(ValueError):
+            configured_dynamic_scoring_budget({"EMOTION_INDEX_DYNAMIC_SCORING_BUDGET": "abc"})
+
+        # 35 tickers, ticker 0 has 100 posts (half multi-ticker with unique minor tickers), others have 15 single-ticker posts each
+        posts = []
+        for i in range(50):
+            posts.append(MarketPost(
+                _make_post("stocktwits", f"nvda-multi-{i}", ("NVDA", f"M{i:02d}"), f"nvda minor multi {i}"),
+                Market.US, Sector.TECH_GROWTH,
+            ))
+            posts.append(MarketPost(
+                _make_post("stocktwits", f"nvda-single-{i}", ("NVDA",), f"nvda single {i}"),
+                Market.US, Sector.TECH_GROWTH,
+            ))
+        for t in range(34):
+            sym = f"T{t:02d}"
+            for i in range(15):
+                posts.append(MarketPost(
+                    _make_post("stocktwits", f"{sym}-{i}", (sym,), f"{sym} single {i}"),
+                    Market.US, Sector.BROAD_MARKET,
+                ))
+
+        chosen = _select_dynamic_round_robin(tuple(posts), budget=240)
+        self.assertEqual(len(chosen), 240)
+        counts: dict[str, int] = {}
+        for item in chosen:
+            for sym in item.post.tickers:
+                counts[sym] = counts.get(sym, 0) + 1
+        # Must cover top 30 tickers evenly (8 each) with no ticker exceeding cap 12
+        self.assertEqual(len(counts), 30)
+        self.assertLessEqual(max(counts.values()), 12)
+        self.assertEqual(counts["NVDA"], 8)
+        # Single-ticker NVDA posts must all be selected before any multi-ticker NVDA+SPY post
+        nvda_picked = [item for item in chosen if "NVDA" in item.post.tickers]
+        self.assertTrue(all(len(item.post.tickers) == 1 for item in nvda_picked))
+
+    def test_collect_market_scores_extra_budget_has_zero_main_index_drift(self):
+        import base64
+        import hashlib
+
+        with TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            day = date(2026, 12, 10)
+            raw_dir = runtime / "data" / "raw" / "US" / "stocktwits"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            # Build 4 main posts + 6 unselected main posts with tickers (extreme panic)
+            batch_items = []
+            for i in range(4):
+                batch_items.append({
+                    "id": 100 + i,
+                    "body": f"$SPY steady rally number {i}",
+                    "created_at": T0.isoformat(),
+                    "user": {"id": 1},
+                    "likes": {"total": 100},
+                    "symbols": [{"symbol": "SPY"}],
+                })
+            for i in range(6):
+                batch_items.append({
+                    "id": 200 + i,
+                    "body": f"$AMD catastrophic crash panic {i}",
+                    "created_at": (T0 - timedelta(minutes=i + 1)).isoformat(),
+                    "user": {"id": 2},
+                    "likes": {"total": 1},
+                    "symbols": [{"symbol": "AMD"}],
+                })
+            raw_body = json.dumps({"messages": batch_items}).encode("utf-8")
+            snapshot = {
+                "schema_version": 1,
+                "market": "US",
+                "platform": "stocktwits",
+                "capture_date": day.isoformat(),
+                "fetched_at": T1.isoformat(),
+                "available_at": T1.isoformat(),
+                "responses": [{
+                    "source": "symbol:SPY",
+                    "reason": None,
+                    "http_status": 200,
+                    "fetched_at": T1.isoformat(),
+                    "available_at": T1.isoformat(),
+                    "payload_base64": base64.b64encode(raw_body).decode("ascii"),
+                    "sha256": hashlib.sha256(raw_body).hexdigest(),
+                }],
+            }
+            (raw_dir / f"{day.isoformat()}.json").write_text(json.dumps(snapshot), encoding="utf-8")
+
+            from emotion_index.integrations.deepseek_client import DeepSeekScore
+
+            class FakeClient:
+                def request_day(self, *, allow_peak=False):
+                    return day
+
+                def require_api_key(self):
+                    return None
+
+                def score_batch(self, inputs, *, allow_peak=False, reserved_day=None):
+                    out = []
+                    for _, text in inputs:
+                        if "AMD" in text:
+                            out.append(DeepSeekScore(-0.95, EmotionState.PANIC_CAPITULATION, Sector.TECH_GROWTH, False, 0.9, "AMD暴跌恐慌"))
+                        else:
+                            out.append(DeepSeekScore(0.60, EmotionState.OPTIMISTIC, Sector.BROAD_MARKET, False, 0.9, "SPY稳步上涨"))
+                    return tuple(out)
+
+            run_no_extra = collect_market_scores(
+                Market.US, runtime, capture_date=day, cutoff_at=CUTOFF,
+                window_start=T0 - timedelta(hours=1), daily_limit=4,
+                dynamic_scoring_budget=0, allow_peak=True, client=FakeClient(),
+            )
+            run_with_extra = collect_market_scores(
+                Market.US, runtime, capture_date=day, cutoff_at=CUTOFF,
+                window_start=T0 - timedelta(hours=1), daily_limit=4,
+                dynamic_scoring_budget=10, allow_peak=True, client=FakeClient(),
+            )
+
+            # Extra budget actually scored the 6 unselected AMD posts
+            self.assertEqual(run_no_extra.document["audit"]["dynamic_selected_posts"], 0)
+            self.assertEqual(run_with_extra.document["audit"]["dynamic_selected_posts"], 6)
+            self.assertEqual(run_with_extra.document["audit"]["extra_main_eligible_posts"], 6)
+            self.assertEqual(len(run_with_extra.consensus_sentiments), 6)
+            # Main sentiments strictly unchanged (only 4 SPY posts)
+            self.assertEqual(len(run_with_extra.sentiments), 4)
+            self.assertEqual(
+                {s.market_post.post.post_id for s in run_with_extra.sentiments},
+                {s.market_post.post.post_id for s in run_no_extra.sentiments},
+            )
+            # Extra records explicitly marked exclude_from_market_index=True
+            dyn_recs = [r for r in run_with_extra.document["scores"] if r.get("exclude_from_market_index")]
+            self.assertEqual(len(dyn_recs), 6)
+            self.assertTrue(all(r["scoring_mode"] == "DEEPSEEK" for r in dyn_recs))
+
+            # ZERO drift on broad market and all 4 style sectors
+            text_base = aggregate_market_text(run_no_extra.audit, run_no_extra.sentiments, run_no_extra.weights)
+            text_extra = aggregate_market_text(run_with_extra.audit, run_with_extra.sentiments, run_with_extra.weights)
+            snap_base = build_market_snapshot(text_base)
+            snap_extra = build_market_snapshot(text_extra)
+            self.assertEqual(snap_extra.broad_market.text, snap_base.broad_market.text)
+            for b, e in zip(snap_base.sectors, snap_extra.sectors, strict=True):
+                self.assertEqual(e.text, b.text)
+
+            # Even if someone accidentally concatenated consensus_sentiments into aggregate_market_text,
+            # check that ScoreRun.sentiments stays isolated; and verify cache stored the AMD scores.
+            with ScoreCache(runtime / "cache" / "llm_scores.sqlite", read_only=True) as cache:
+                from emotion_index.integrations.score_cache import content_hash, normalize_text
+                amd_key = content_hash("stocktwits", normalize_text("$AMD catastrophic crash panic 0"))
+                self.assertIsNotNone(cache.get(amd_key))
+
 
 class CnAndUsTickerExtractorTests(unittest.TestCase):
     def test_frozen_cn_catalog_is_complete(self):
@@ -479,7 +639,8 @@ class BullBearConsensusAndAttributionTests(unittest.TestCase):
         _, us_sectors = load_market_config(Market.US)
         sector_map = {sym: sec.value for sym, sec in us_sectors.by_symbol}
         payload, attr_inputs = build_bull_bear_consensus(
-            Market.US, records, as_of_date="2026-12-10", window_days=5, sector_map=sector_map,
+            Market.US, records, as_of_date="2026-12-10", window_days=5,
+            min_directional_posts=5, sector_map=sector_map,
         )
 
         self.assertEqual(payload["window_trading_days"], 5)
@@ -540,7 +701,9 @@ class BullBearConsensusAndAttributionTests(unittest.TestCase):
             ConsensusPostRecord("2026-12-10", "e4", ("ETH",), EmotionState.ANXIOUS, 0.75, "以太坊质押回报下降"),
             ConsensusPostRecord("2026-12-10", "e5", ("ETH.X",), EmotionState.ANXIOUS, 0.7, "ETH 短期承压"),
         ]
-        payload, _ = build_bull_bear_consensus(Market.US, records, as_of_date="2026-12-10")
+        payload, _ = build_bull_bear_consensus(
+            Market.US, records, as_of_date="2026-12-10", min_directional_posts=5,
+        )
         bull_tickers = [r["ticker"] for r in payload["bullish_top"]]
         bear_tickers = [r["ticker"] for r in payload["bearish_top"]]
         self.assertEqual(bull_tickers, ["BTC"])
@@ -549,6 +712,99 @@ class BullBearConsensusAndAttributionTests(unittest.TestCase):
         self.assertEqual(payload["bullish_top"][0]["directional_count"], 5)
         self.assertEqual(payload["bearish_top"][0]["name"], "以太坊")
         self.assertEqual(payload["bearish_top"][0]["directional_count"], 5)
+
+    def test_default_min_directional_posts_15_and_wilson_ranking(self):
+        self.assertEqual(MIN_DIRECTIONAL_POSTS, 15)
+        self.assertEqual(WILSON_Z, 1.645)
+
+        records: list[ConsensusPostRecord] = []
+        # 1) Excluded by default >=15 gate: 14 bullish
+        for i in range(14):
+            records.append(ConsensusPostRecord("2026-12-10", f"ex-{i}", ("PLTR",), EmotionState.EUPHORIA_FOMO, 0.9, "排除"))
+        # 2) AMD: 85/90 bullish = 94.4% (high sample, high consensus -> highest Wilson lower bound)
+        for i in range(85):
+            records.append(ConsensusPostRecord("2026-12-10", f"amd-b-{i}", ("AMD",), EmotionState.OPTIMISTIC, 0.85, "AI芯片放量"))
+        for i in range(5):
+            records.append(ConsensusPostRecord("2026-12-10", f"amd-s-{i}", ("AMD",), EmotionState.ANXIOUS, 0.7, "竞争"))
+        # 3) TINY: 15/15 bullish = 100% (small sample -> MUST rank BELOW AMD despite 100% raw ratio)
+        for i in range(15):
+            records.append(ConsensusPostRecord("2026-12-10", f"tiny-{i}", ("TINY",), EmotionState.EUPHORIA_FOMO, 0.9, "小票"))
+        # 4) AVGO: 64/70 bullish = 91.4% (Wilson ≈ 0.8439)
+        for i in range(64):
+            records.append(ConsensusPostRecord("2026-12-10", f"avgo-b-{i}", ("AVGO",), EmotionState.OPTIMISTIC, 0.85, "ASIC需求"))
+        for i in range(6):
+            records.append(ConsensusPostRecord("2026-12-10", f"avgo-s-{i}", ("AVGO",), EmotionState.ANXIOUS, 0.7, "估值"))
+        # 5) SMAL: 15/16 bullish = 93.8% (higher raw ratio than AVGO, but MUCH lower Wilson lower bound!)
+        for i in range(15):
+            records.append(ConsensusPostRecord("2026-12-10", f"smal-b-{i}", ("SMAL",), EmotionState.OPTIMISTIC, 0.8, "题材"))
+        records.append(ConsensusPostRecord("2026-12-10", "smal-s-0", ("SMAL",), EmotionState.ANXIOUS, 0.7, "回调"))
+
+        # Bearish side: large 50/55 bearish (90.9%) beats small 15/16 bearish (93.8%)
+        for i in range(50):
+            records.append(ConsensusPostRecord("2026-12-10", f"intc-s-{i}", ("INTC",), EmotionState.PANIC_CAPITULATION, 0.9, "亏损"))
+        for i in range(5):
+            records.append(ConsensusPostRecord("2026-12-10", f"intc-b-{i}", ("INTC",), EmotionState.OPTIMISTIC, 0.6, "反弹"))
+        for i in range(15):
+            records.append(ConsensusPostRecord("2026-12-10", f"msml-s-{i}", ("MSML",), EmotionState.ANXIOUS, 0.8, "看空"))
+        records.append(ConsensusPostRecord("2026-12-10", "msml-b-0", ("MSML",), EmotionState.OPTIMISTIC, 0.6, "看多"))
+
+        payload, _ = build_bull_bear_consensus(Market.US, records, as_of_date="2026-12-10")
+        self.assertEqual(payload["min_directional_posts"], 15)
+        bull_tickers = [r["ticker"] for r in payload["bullish_top"]]
+        self.assertNotIn("PLTR", bull_tickers)
+        self.assertEqual(bull_tickers, ["AMD", "TINY", "AVGO", "SMAL"])
+        # Raw ratio display preserved honestly
+        by_t = {r["ticker"]: r for r in payload["bullish_top"]}
+        self.assertEqual(by_t["AMD"]["ratio_display"], "94%")
+        self.assertEqual(by_t["TINY"]["ratio_display"], "> 95%")
+        self.assertEqual(by_t["AVGO"]["ratio_display"], "91%")
+        self.assertEqual(by_t["SMAL"]["ratio_display"], "94%")
+        self.assertGreater(by_t["AMD"]["wilson_lower"], by_t["TINY"]["wilson_lower"])
+        self.assertGreater(by_t["AVGO"]["wilson_lower"], by_t["SMAL"]["wilson_lower"])
+        self.assertAlmostEqual(
+            by_t["AMD"]["wilson_lower"], round(wilson_score_lower_bound(85, 90), 4), places=4,
+        )
+        # Bearish Wilson ordering
+        self.assertEqual([r["ticker"] for r in payload["bearish_top"]], ["INTC", "MSML"])
+
+    def test_cn_symbol_format_unification_in_consensus_and_round_robin(self):
+        cn_names = load_cn_display_names()
+        cn_prefixed = load_cn_prefixed_display_codes()
+        pairs = (
+            ("399006.SZ", "SZ399006"),
+            ("000001.SH", "SH000001"),
+            ("300308.SZ", "SZ300308"),
+            ("688256.SH", "SH688256"),
+        )
+        records: list[ConsensusPostRecord] = []
+        for dotted, prefixed in pairs:
+            # 8 dotted + 6 prefixed + 1 containing BOTH formats = 15 unique posts (NOT 16!)
+            for i in range(8):
+                records.append(ConsensusPostRecord("2026-12-10", f"{prefixed}-d-{i}", (dotted,), EmotionState.OPTIMISTIC, 0.8, f"{prefixed} 看多"))
+            for i in range(6):
+                records.append(ConsensusPostRecord("2026-12-10", f"{prefixed}-p-{i}", (prefixed,), EmotionState.OPTIMISTIC, 0.8, f"{prefixed} 强势"))
+            records.append(ConsensusPostRecord("2026-12-10", f"{prefixed}-both", (dotted, prefixed), EmotionState.OPTIMISTIC, 0.85, f"{prefixed} 共振"))
+
+        payload, _ = build_bull_bear_consensus(
+            Market.CN, records, as_of_date="2026-12-10", cn_names=cn_names, cn_prefixed_codes=cn_prefixed,
+        )
+        self.assertEqual(len(payload["bullish_top"]), 4)
+        by_t = {r["ticker"]: r for r in payload["bullish_top"]}
+        for _, prefixed in pairs:
+            self.assertIn(prefixed, by_t)
+            self.assertEqual(by_t[prefixed]["directional_count"], 15)
+            self.assertEqual(by_t[prefixed]["total_mentions"], 15)
+
+        # Round-robin must also merge 300308.SZ and SZ300308 into the SAME ticker bucket
+        rr_posts = (
+            MarketPost(_make_post("xueqiu", "c1", ("300308.SZ",), "p1"), Market.CN, Sector.TECH_GROWTH),
+            MarketPost(_make_post("xueqiu", "c2", ("SZ300308",), "p2"), Market.CN, Sector.TECH_GROWTH),
+            MarketPost(_make_post("xueqiu", "c3", ("688256.SH",), "p3"), Market.CN, Sector.TECH_GROWTH),
+            MarketPost(_make_post("xueqiu", "c4", ("SH688256",), "p4"), Market.CN, Sector.TECH_GROWTH),
+        )
+        chosen = _select_dynamic_round_robin(rr_posts, budget=2)
+        picked_canon = {canonicalize_consensus_ticker(Market.CN, p.post.tickers[0])[0] for p in chosen}
+        self.assertEqual(picked_canon, {"SZ300308", "SH688256"})
 
     def test_multi_ticker_reason_selection_prevents_cross_talk(self):
         records = [
@@ -568,7 +824,9 @@ class BullBearConsensusAndAttributionTests(unittest.TestCase):
             ConsensusPostRecord("2026-12-10", "c4", ("CBRS", "NVDA"), EmotionState.OPTIMISTIC, 0.80, "英伟达获机构上调目标价"),
             ConsensusPostRecord("2026-12-10", "c5", ("CBRS", "NVDA"), EmotionState.OPTIMISTIC, 0.75, "NVDA 财报指引乐观"),
         ]
-        payload, attr_inputs = build_bull_bear_consensus(Market.US, records, as_of_date="2026-12-10")
+        payload, attr_inputs = build_bull_bear_consensus(
+            Market.US, records, as_of_date="2026-12-10", min_directional_posts=5,
+        )
         inputs_by_ticker = {item["ticker"]: item["reasons"] for item in attr_inputs}
         rows_by_ticker = {row["ticker"]: row for row in payload["bullish_top"]}
 
@@ -596,7 +854,8 @@ class BullBearConsensusAndAttributionTests(unittest.TestCase):
             records.append(ConsensusPostRecord("2026-12-10", f"df-{idx}", ("SZ300059",), EmotionState.OPTIMISTIC, 0.75, "东方财富两融活跃"))
 
         payload, _ = build_bull_bear_consensus(
-            Market.CN, records, as_of_date="2026-12-10", cn_names=cn_names, cn_prefixed_codes=cn_prefixed,
+            Market.CN, records, as_of_date="2026-12-10", min_directional_posts=5,
+            cn_names=cn_names, cn_prefixed_codes=cn_prefixed,
         )
         all_rows = {row["ticker"]: row for row in (*payload["bullish_top"], *payload["bearish_top"])}
         self.assertEqual((all_rows["SH000001"]["name"], all_rows["SH000001"]["display_code"]), ("上证指数", "SH000001"))

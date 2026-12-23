@@ -12,13 +12,14 @@ from emotion_index.domain.market import Market, MarketPost, MarketSourceAudit, M
 from emotion_index.domain.models import ObservationWindow, SocialPost
 from emotion_index.integrations.capture import exchange_utc_dates, market_local_date, market_session_utc_bounds, utc_now
 from emotion_index.integrations.deepseek_client import (
-    DEFAULT_DAILY_LIMIT, MAX_BATCH_SIZE, MIN_BATCH_SIZE, MODEL_NAME, PROMPT_VERSION, DeepSeekClient,
-    DeepSeekScore, DeepSeekUnavailable, configured_daily_limit,
+    DEFAULT_DAILY_LIMIT, DEFAULT_DYNAMIC_SCORING_BUDGET, MAX_BATCH_SIZE, MIN_BATCH_SIZE, MODEL_NAME, PROMPT_VERSION,
+    DeepSeekClient, DeepSeekScore, DeepSeekUnavailable, configured_daily_limit, configured_dynamic_scoring_budget,
 )
 from emotion_index.integrations.frozen_posts import (
     latest_capture_date, load_apewisdom_heat, load_market_config, load_market_posts, utc_date_span,
 )
 from emotion_index.integrations.score_cache import ScoreCache, content_hash, normalize_text
+from emotion_index.research.consensus import canonicalize_consensus_ticker
 from emotion_index.sentiment.bilingual_lexicon import MODEL_NAME as LEXICON_MODEL
 from emotion_index.sentiment.bilingual_lexicon import SCORING_MODE as LEXICON_MODE
 from emotion_index.sentiment.bilingual_lexicon import score_post
@@ -28,37 +29,106 @@ from emotion_index.sources.filter import route_market_post, select_market_posts
 DEEPSEEK_MODE = "DEEPSEEK"
 QUOTA_UNAVAILABLE = "DEEPSEEK_DAILY_QUOTA_EXHAUSTED_OR_ALREADY_SUBMITTED"
 SECTOR_SLOTS_AT_DEFAULT_LIMIT = 35
-DEFAULT_DYNAMIC_SCORING_BUDGET = 60
+DYNAMIC_MAX_TICKERS = 30
+DYNAMIC_MAX_PER_TICKER = 12
+
+
+def _canonical_post_tickers(item: MarketPost) -> tuple[str, ...]:
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    for raw_ticker in item.post.tickers:
+        pair = canonicalize_consensus_ticker(item.market, raw_ticker)
+        if pair is None or pair[0] in seen_set:
+            continue
+        seen_set.add(pair[0])
+        seen.append(pair[0])
+    return tuple(seen)
 
 
 def _select_dynamic_round_robin(
-    posts: tuple[MarketPost, ...], budget: int,
+    posts: tuple[MarketPost, ...],
+    budget: int,
+    *,
+    max_tickers: int = DYNAMIC_MAX_TICKERS,
+    max_per_ticker: int = DYNAMIC_MAX_PER_TICKER,
 ) -> tuple[MarketPost, ...]:
-    """Select dynamic-ticker posts round-robin across tickers so no single ticker dominates."""
+    """Select consensus-budget posts round-robin across canonical hot tickers.
+
+    Prioritizes single-ticker posts within each ticker bucket to reduce cross-talk,
+    covers up to max_tickers hottest tickers with at most max_per_ticker each in pass 1,
+    and fills any remaining budget round-robin across all tickers in pass 2.
+    """
     if budget <= 0 or not posts:
         return ()
-    if len(posts) <= budget:
-        return tuple(sorted(posts, key=_rank_key))
+    annotated = [(item, _canonical_post_tickers(item)) for item in posts]
+
+    def _item_sort_key(entry: tuple[MarketPost, tuple[str, ...]]) -> tuple[int, float, float, str, str]:
+        item, canon = entry
+        return (0 if len(canon) == 1 else 1, *_rank_key(item))
+
+    annotated.sort(key=_item_sort_key)
+    if len(annotated) <= budget:
+        return tuple(item for item, _ in annotated)
+
     by_ticker: dict[str, list[MarketPost]] = {}
-    for item in sorted(posts, key=_rank_key):
-        ticker = item.post.tickers[0] if item.post.tickers else "_OTHER"
-        by_ticker.setdefault(ticker, []).append(item)
-    # Order tickers by total post count desc, then ticker asc
+    for item, canon in annotated:
+        keys = canon if canon else ("_OTHER",)
+        for ticker in keys:
+            by_ticker.setdefault(ticker, []).append(item)
+
+    # Order tickers by total candidate post count desc, then ticker asc
     ticker_order = sorted(by_ticker, key=lambda t: (-len(by_ticker[t]), t))
+    primary_tickers = ticker_order[:max_tickers] if max_tickers > 0 else ticker_order
+
     chosen: list[MarketPost] = []
-    idx = 0
+    chosen_set: set[MarketPost] = set()
+    picked_per_ticker: dict[str, int] = {t: 0 for t in ticker_order}
+    cursor_per_ticker: dict[str, int] = {t: 0 for t in ticker_order}
+
+    def _next_unselected(ticker: str) -> MarketPost | None:
+        bucket = by_ticker[ticker]
+        idx = cursor_per_ticker[ticker]
+        while idx < len(bucket):
+            cand = bucket[idx]
+            idx += 1
+            if cand not in chosen_set:
+                cursor_per_ticker[ticker] = idx
+                return cand
+        cursor_per_ticker[ticker] = idx
+        return None
+
+    # Pass 1: evenly cover top hot tickers with per-ticker cap
     while len(chosen) < budget:
         added_any = False
-        for ticker in ticker_order:
-            bucket = by_ticker[ticker]
-            if idx < len(bucket):
-                chosen.append(bucket[idx])
+        for ticker in primary_tickers:
+            if max_per_ticker > 0 and picked_per_ticker[ticker] >= max_per_ticker:
+                continue
+            cand = _next_unselected(ticker)
+            if cand is not None:
+                chosen.append(cand)
+                chosen_set.add(cand)
+                picked_per_ticker[ticker] += 1
                 added_any = True
                 if len(chosen) >= budget:
                     break
         if not added_any:
             break
-        idx += 1
+
+    # Pass 2: fill any remaining budget round-robin across all tickers without cap
+    while len(chosen) < budget:
+        added_any = False
+        for ticker in ticker_order:
+            cand = _next_unselected(ticker)
+            if cand is not None:
+                chosen.append(cand)
+                chosen_set.add(cand)
+                picked_per_ticker[ticker] += 1
+                added_any = True
+                if len(chosen) >= budget:
+                    break
+        if not added_any:
+            break
+
     return tuple(chosen)
 
 
@@ -227,6 +297,7 @@ class ScoreRun:
     weights: MarketWeights
     sentiments: tuple[PostSentiment, ...]
     document: dict
+    consensus_sentiments: tuple[PostSentiment, ...] = ()
 
 
 def collect_market_scores(
@@ -241,7 +312,7 @@ def collect_market_scores(
     if type(daily_limit) is not int or daily_limit <= 0:
         raise ValueError("--daily-limit 必须为正整数。")
     if dynamic_scoring_budget is None:
-        dynamic_scoring_budget = DEFAULT_DYNAMIC_SCORING_BUDGET
+        dynamic_scoring_budget = configured_dynamic_scoring_budget()
     if type(dynamic_scoring_budget) is not int or dynamic_scoring_budget < 0:
         raise ValueError("dynamic_scoring_budget 必须为非负整数。")
     weights, sectors = load_market_config(market)
@@ -292,16 +363,25 @@ def collect_market_scores(
         representative_keys[item]: (item.post.platform, normalize_text(item.post.text))
         for item in chosen
     }
+    chosen_keys = set(requests)
 
+    # Independent consensus budget pool: two-stage dynamic fetches + unselected main-pool posts with tickers.
+    extra_main_eligible = tuple(
+        item for item in main_eligible
+        if item.post.tickers
+        and content_hash(item.post.platform, normalize_text(item.post.text)) not in chosen_keys
+    )
     dyn_groups: dict[str, list[MarketPost]] = {}
-    for item in dynamic_eligible:
+    for item in (*dynamic_eligible, *extra_main_eligible):
         key = content_hash(item.post.platform, normalize_text(item.post.text))
         dyn_groups.setdefault(key, []).append(item)
     dyn_rep_keys = {
         min(items, key=lambda item: (item.post.available_at, _rank_key(item))): key
         for key, items in dyn_groups.items()
     }
-    dyn_chosen = _select_dynamic_round_robin(tuple(dyn_rep_keys), dynamic_scoring_budget)
+    # Skip content hashes already requested in the main pool so we never double-spend budget.
+    dyn_unscored_reps = tuple(item for item, key in dyn_rep_keys.items() if key not in chosen_keys)
+    dyn_chosen = _select_dynamic_round_robin(dyn_unscored_reps, dynamic_scoring_budget)
     dyn_requests = {
         dyn_rep_keys[item]: (item.post.platform, normalize_text(item.post.text))
         for item in dyn_chosen
@@ -345,7 +425,9 @@ def collect_market_scores(
                 "reason_short": sentiment.reason_short,
             })
 
+    # Strictly isolated from `sentiments` so extra-budget scores NEVER enter main/sector index aggregation.
     dyn_records = []
+    consensus_sentiments = []
     for representative in dyn_chosen:
         key = dyn_rep_keys[representative]
         if key in dyn_quota_skipped:
@@ -354,7 +436,7 @@ def collect_market_scores(
         result = score.for_post(representative) if score is not None else score_post(representative)
         for item in dyn_groups[key]:
             sentiment = replace(result, market_post=item, sector=score.sector if score is not None else item.sector)
-            sentiments.append(sentiment)
+            consensus_sentiments.append(sentiment)
             dyn_records.append({
                 "platform": item.post.platform, "post_id": item.post.post_id,
                 "published_at": item.post.published_at.isoformat(), "available_at": item.post.available_at.isoformat(),
@@ -369,6 +451,17 @@ def collect_market_scores(
                 "reason_short": sentiment.reason_short,
                 "exclude_from_market_index": True,
             })
+
+    # Dynamic-fetched posts whose content_hash overlapped a main-pool post reuse its score for consensus only.
+    for representative, key in dyn_rep_keys.items():
+        if key not in chosen_keys or key in quota_skipped:
+            continue
+        score = scores.get(key)
+        result = score.for_post(representative) if score is not None else score_post(representative)
+        for item in dyn_groups[key]:
+            consensus_sentiments.append(
+                replace(result, market_post=item, sector=score.sector if score is not None else item.sector)
+            )
 
     degraded = sum(record["scoring_mode"] == LEXICON_MODE for record in records)
     mode = LEXICON_MODE if degraded else DEEPSEEK_MODE if records else "NO_POSTS"
@@ -391,7 +484,9 @@ def collect_market_scores(
             "sector_pre_routed_counts": {sector.value: pre_routes[sector] for sector in Sector},
             "deduplicated_same_text_count": len(main_eligible) - len(groups),
             "native_sentiment_counts": {tag: native_tags[tag] for tag in ("BULLISH", "BEARISH")},
-            "dynamic_eligible_posts": len(dynamic_eligible),
+            "dynamic_eligible_posts": len(dynamic_eligible) + len(extra_main_eligible),
+            "dynamic_fetched_eligible_posts": len(dynamic_eligible),
+            "extra_main_eligible_posts": len(extra_main_eligible),
             "dynamic_selected_posts": len(dyn_records),
             "dynamic_submitted_texts": dyn_submitted,
             "dynamic_scoring_budget": dynamic_scoring_budget,
@@ -401,7 +496,7 @@ def collect_market_scores(
             ),
         },
     }
-    return ScoreRun(audit, weights, tuple(sentiments), document)
+    return ScoreRun(audit, weights, tuple(sentiments), document, tuple(consensus_sentiments))
 
 
 def score_market(

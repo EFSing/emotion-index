@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from math import sqrt
 from typing import AbstractSet, Iterable, Mapping, Sequence
 
 from emotion_index.domain.catalog import US_TICKER_NAMES
@@ -11,7 +12,8 @@ from emotion_index.domain.market import EmotionState, Market
 from emotion_index.domain.ticker_extractor import normalize_cn_symbol
 
 CONSENSUS_THRESHOLD = 0.60
-MIN_DIRECTIONAL_POSTS = 5
+MIN_DIRECTIONAL_POSTS = 15
+WILSON_Z = 1.645
 DEFAULT_WINDOW_TRADING_DAYS = 5
 BULLISH_TOP_LIMIT = 10
 BEARISH_TOP_LIMIT = 10
@@ -135,6 +137,20 @@ def format_consensus_ratio(ratio: float) -> str:
     if ratio > 0.95:
         return "> 95%"
     return f"{round(ratio * 100)}%"
+
+
+def wilson_score_lower_bound(wins: int, total: int, *, z: float = WILSON_Z) -> float:
+    """Compute the Wilson score lower confidence bound (default z=1.645, 90% one-sided/two-sided 90%)."""
+    if total <= 0 or wins <= 0:
+        return 0.0
+    if wins > total:
+        wins = total
+    p = wins / total
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = p + z2 / (2.0 * total)
+    margin = z * sqrt((p * (1.0 - p) + z2 / (4.0 * total)) / total)
+    return max(0.0, (center - margin) / denom)
 
 
 def fallback_attribution(reasons: Sequence[str], *, max_chars: int = 24) -> str:
@@ -312,6 +328,7 @@ def build_bull_bear_consensus(
     *,
     as_of_date: str | None = None,
     window_days: int = DEFAULT_WINDOW_TRADING_DAYS,
+    min_directional_posts: int = MIN_DIRECTIONAL_POSTS,
     sector_map: Mapping[str, str] | None = None,
     cn_names: Mapping[str, str] | None = None,
     cn_prefixed_codes: AbstractSet[str] | None = None,
@@ -319,6 +336,8 @@ def build_bull_bear_consensus(
     attribution_source: str = "NONE",
 ) -> tuple[dict, list[dict]]:
     """Aggregate 5-trading-day bull/bear consensus and return (consensus_payload, attribution_inputs)."""
+    if type(min_directional_posts) is not int or min_directional_posts < 1:
+        raise ValueError("min_directional_posts 必须为正整数。")
     all_records = [
         rec for rec in records
         if rec.trading_date and (as_of_date is None or rec.trading_date <= as_of_date)
@@ -431,7 +450,7 @@ def build_bull_bear_consensus(
 
     for canonical, bucket in stats.items():
         directional = bucket["bullish_count"] + bucket["bearish_count"]
-        if directional < MIN_DIRECTIONAL_POSTS:
+        if directional < min_directional_posts:
             continue
         bull_ratio = round(bucket["bullish_count"] / directional, 4)
         bear_ratio = round(bucket["bearish_count"] / directional, 4)
@@ -456,21 +475,31 @@ def build_bull_bear_consensus(
                 market, canonical, bucket["bull_reasons"], cn_names, prefixed_codes, terms_cache,
             )
             evidence_by_ticker[canonical] = ("BULLISH", top_reasons)
-            bullish_candidates.append({**base_row, "ratio_display": format_consensus_ratio(bull_ratio)})
+            bull_wilson = round(wilson_score_lower_bound(bucket["bullish_count"], directional), 4)
+            bullish_candidates.append({
+                **base_row,
+                "wilson_lower": bull_wilson,
+                "ratio_display": format_consensus_ratio(bull_ratio),
+            })
         elif bear_ratio >= CONSENSUS_THRESHOLD:
             top_reasons = _select_evidence_reasons(
                 market, canonical, bucket["bear_reasons"], cn_names, prefixed_codes, terms_cache,
             )
             evidence_by_ticker[canonical] = ("BEARISH", top_reasons)
-            bearish_candidates.append({**base_row, "ratio_display": format_consensus_ratio(bear_ratio)})
+            bear_wilson = round(wilson_score_lower_bound(bucket["bearish_count"], directional), 4)
+            bearish_candidates.append({
+                **base_row,
+                "wilson_lower": bear_wilson,
+                "ratio_display": format_consensus_ratio(bear_ratio),
+            })
         elif 0.40 < bull_ratio < 0.60:
             contested_candidates.append(base_row)
 
     bullish_candidates.sort(
-        key=lambda row: (-row["bull_ratio"], -row["directional_count"], -row["total_mentions"], row["ticker"])
+        key=lambda row: (-row["wilson_lower"], -row["directional_count"], -row["total_mentions"], row["ticker"])
     )
     bearish_candidates.sort(
-        key=lambda row: (-row["bear_ratio"], -row["directional_count"], -row["total_mentions"], row["ticker"])
+        key=lambda row: (-row["wilson_lower"], -row["directional_count"], -row["total_mentions"], row["ticker"])
     )
     contested_candidates.sort(
         key=lambda row: (-row["total_mentions"], -row["directional_count"], row["ticker"])
@@ -499,7 +528,7 @@ def build_bull_bear_consensus(
         "window_end": selected_days[-1] if selected_days else None,
         "window_trading_days": len(selected_days),
         "consensus_threshold": CONSENSUS_THRESHOLD,
-        "min_directional_posts": MIN_DIRECTIONAL_POSTS,
+        "min_directional_posts": min_directional_posts,
         "sampled_posts": sampled_posts,
         "scored_posts": scored_posts,
         "directional_posts": directional_posts,

@@ -132,7 +132,7 @@ def _render_direction_bar(breakdown: Any, *, show_sample_badge: bool = False) ->
         '<div class="dir-bar-wrap">'
         '<div class="dir-bar-head">'
         '<span class="dir-bar-label">日频多空分布</span>'
-        f'<span class="dir-sample-meta"><span class="dir-sample-n tabular">n={scored_int:,}</span>{low_sample_html}</span>'
+        f'<span class="dir-sample-meta"><span class="dir-sample-n tabular">{scored_int:,} 帖</span>{low_sample_html}</span>'
         "</div>"
         f'<div class="dir-bar-track" role="img" aria-label="看多 {round(b * 100)}%、中性 {round(n * 100)}%、看空 {round(s * 100)}%">'
         f'{"".join(segs)}'
@@ -889,7 +889,7 @@ def _render_consensus_row(item: Mapping[str, Any], rank: int, side: str) -> str:
         "</div>"
         '<div class="consensus-stat">'
         f'<span class="consensus-ratio tabular">{_e(ratio_text)}</span>'
-        f'<span class="consensus-n tabular">n={n_count}</span>'
+        f'<span class="consensus-n tabular">{n_count} 帖</span>'
         "</div>"
         "</div>"
         f"{reason_html}"
@@ -920,7 +920,7 @@ def _render_contested_row(item: Mapping[str, Any]) -> str:
 def _render_consensus_block(snap: Mapping[str, Any]) -> str:
     footnote = (
         '<p class="consensus-footnote">'
-        "基于全市场社区观点与动态热股通道统计（独立于主情绪指数），占比仅反映社区样本共识，不构成投资建议。"
+        "基于全市场社区观点与动态热股通道统计（独立于主情绪指数），按统计置信度排序，避免小样本虚高；占比仅反映社区样本共识，不构成投资建议。"
         "</p>"
     )
     raw = snap.get("bull_bear_consensus")
@@ -937,7 +937,7 @@ def _render_consensus_block(snap: Mapping[str, Any]) -> str:
     bear_top = list(raw.get("bearish_top") or ())[:10]
     contested_top = list(raw.get("contested_top") or ())[:5]
     threshold_pct = round(float(raw.get("consensus_threshold") or 0.60) * 100)
-    min_posts = int(raw.get("min_directional_posts") or 5)
+    min_posts = int(raw.get("min_directional_posts") or 15)
     win_days = int(raw.get("window_trading_days") or 0)
     win_start = raw.get("window_start")
     win_end = raw.get("window_end")
@@ -956,7 +956,7 @@ def _render_consensus_block(snap: Mapping[str, Any]) -> str:
         '<div class="consensus-meta">'
         f'<span class="micro-tag is-accent tabular">{_e(range_label)}</span>'
         f'<span class="micro-tag tabular">共识阈值 ≥ {threshold_pct}%</span>'
-        f'<span class="micro-tag tabular">观点门槛 ≥ {min_posts} 条</span>'
+        f'<span class="micro-tag tabular">观点门槛 ≥ {min_posts} 帖</span>'
         "</div>"
     )
     transparency = (
@@ -972,7 +972,7 @@ def _render_consensus_block(snap: Mapping[str, Any]) -> str:
             f"{meta_bar}"
             '<div class="consensus-empty">'
             '<div class="consensus-empty-title">本期暂无达标多空共识标的（样本积累中）</div>'
-            f'<div class="consensus-empty-sub">当前滚动窗口内尚无有效多空观点 ≥ {min_posts} 条的标的。</div>'
+            f'<div class="consensus-empty-sub">当前滚动窗口内尚无有效多空观点 ≥ {min_posts} 帖的标的。</div>'
             "</div>"
             f"{transparency}"
             f"{footnote}"

@@ -65,6 +65,7 @@ class ScoringTests(unittest.TestCase):
         self.credentials = self.enterContext(patch.dict("os.environ", {
             "DEEPSEEK_API_KEY": "synthetic-deepseek-key",
             "EMOTION_INDEX_DEEPSEEK_HOLIDAYS": "",
+            "EMOTION_INDEX_DYNAMIC_SCORING_BUDGET": "0",
         }))
         self.credentials.pop("EMOTION_INDEX_DAILY_LIMIT", None)
         self.network = self.enterContext(patch(
